@@ -182,15 +182,35 @@ def _record(label, optimizer, fit, data, n_free, wall_s):
 
 
 # -- PRIMARY: three-optimizer comparison ------------------------------------
+def expected_calls(optimizer_name, max_iter, n_free):
+    """
+    Rough forward-call count for one optimizer run.
+
+    Used to size the progress bar and to throttle UI updates. An
+    unthrottled callback on a long DE run emits thousands of WebSocket
+    messages and can drop the browser connection, losing the whole run —
+    the failure the Inverse tab's throttling was built to avoid. These
+    are the same estimates that tab uses.
+    """
+    if optimizer_name == "Differential Evolution":
+        generations = max(10, int(max_iter) // 12)
+        return max(generations * 12 * max(n_free, 1) + 100, 1)
+    if optimizer_name == "Nelder-Mead":
+        return max(8 * max(20, int(max_iter) // 8), 1)
+    if optimizer_name == "Levenberg-Marquardt":
+        return max(int(max_iter), 1)
+    return max(int(max_iter) * 2, 1)
+
+
 def run_optimizer_comparison(inp, data, fit_mask,
                              optimizers=None, max_iter=300,
-                             on_run=None):
+                             on_run=None, on_progress=None):
     """
     Fit the same dataset with each optimizer in `optimizers`, all from the
     identical initial guess held in inp["kr"]["params"].
 
-    Note that Differential Evolution ignores the initial guess by design —
-    it samples the whole bounded space — which is itself part of what the
+    Differential Evolution ignores the initial guess by design — it
+    samples the whole bounded space — which is itself part of what the
     comparison reveals.
 
     Parameters
@@ -206,11 +226,14 @@ def run_optimizer_comparison(inp, data, fit_mask,
     optimizers : list[str] or None
         Subset of OPTIMIZER_CHOICES. None means all three.
     max_iter : int
-        Shared effort budget. Each optimizer interprets it differently
-        (DE as generations, LM as max function evaluations, N-M split
-        across 8 restarts), which is why call counts are reported.
+        Shared effort budget, interpreted differently by each optimizer,
+        which is why the actual call counts are reported.
     on_run : callable or None
-        on_run(index, total, name) before each run, for progress.
+        on_run(index, total, name), once before each optimizer starts.
+    on_progress : callable or None
+        on_progress(index, total, name, call_i, expected, objective,
+        elapsed_s) during each run, throttled to roughly 40 updates per
+        optimizer. This is what distinguishes a live run from a hung one.
 
     Returns list of run dicts.
     """
@@ -228,13 +251,31 @@ def run_optimizer_comparison(inp, data, fit_mask,
         if on_run is not None:
             on_run(i, total, name)
 
-        run_inputs = copy.deepcopy(inp)      # identical starting state
+        expected = expected_calls(name, max_iter, n_free)
+        every = max(1, expected // 40)
         t0 = time.perf_counter()
+
+        # Default args bind the loop variables at definition time, so each
+        # optimizer's callback reports its own name, budget and start time.
+        iter_cb = None
+        if on_progress is not None:
+            def iter_cb(call_i, objective, params,
+                        _i=i, _name=name, _exp=expected,
+                        _every=every, _t0=t0):
+                if call_i != 1 and call_i % _every:
+                    return
+                try:
+                    on_progress(_i, total, _name, call_i, _exp,
+                                objective, time.perf_counter() - _t0)
+                except Exception:
+                    pass          # a broken callback must never abort a fit
+
+        run_inputs = copy.deepcopy(inp)      # identical starting state
         try:
             fit = fit_kr(
                 run_inputs, data["t_min"], data["dp_measured"],
                 fit_mask=fit_mask, max_iter=int(max_iter),
-                on_iter=None, optimizer_name=name,
+                on_iter=iter_cb, optimizer_name=name,
             )
         except Exception as e:               # one failure must not kill the set
             runs.append(_blank_run(name, name, f"FAILED: {e}",
