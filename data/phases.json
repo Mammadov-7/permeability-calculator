@@ -8,7 +8,9 @@
     "molar_mass_g_mol": 18.015,
     "Tc_K": null,
     "Pc_Pa": null,
-    "omega": null
+    "omega": null,
+    "gerg_component": null,
+    "coolprop_name": null
   },
   "Brine (3% NaCl)": {
     "type": "liquid",
@@ -19,7 +21,9 @@
     "molar_mass_g_mol": null,
     "Tc_K": null,
     "Pc_Pa": null,
-    "omega": null
+    "omega": null,
+    "gerg_component": null,
+    "coolprop_name": null
   },
   "H2": {
     "type": "gas",
@@ -30,7 +34,9 @@
     "molar_mass_g_mol": 2.016,
     "Tc_K": 33.145,
     "Pc_Pa": 1296400.0,
-    "omega": -0.219
+    "omega": -0.219,
+    "gerg_component": "hydrogen",
+    "coolprop_name": "Hydrogen"
   },
   "CO2": {
     "type": "gas",
@@ -41,7 +47,9 @@
     "molar_mass_g_mol": 44.01,
     "Tc_K": 304.13,
     "Pc_Pa": 7377300.0,
-    "omega": 0.2236
+    "omega": 0.2236,
+    "gerg_component": "carbon_dioxide",
+    "coolprop_name": "CarbonDioxide"
   },
   "N2": {
     "type": "gas",
@@ -52,7 +60,9 @@
     "molar_mass_g_mol": 28.013,
     "Tc_K": 126.19,
     "Pc_Pa": 3395800.0,
-    "omega": 0.0372
+    "omega": 0.0372,
+    "gerg_component": "nitrogen",
+    "coolprop_name": "Nitrogen"
   },
   "CH4": {
     "type": "gas",
@@ -63,7 +73,9 @@
     "molar_mass_g_mol": 16.043,
     "Tc_K": 190.56,
     "Pc_Pa": 4599200.0,
-    "omega": 0.0114
+    "omega": 0.0114,
+    "gerg_component": "methane",
+    "coolprop_name": "Methane"
   },
   "Oil (light, generic)": {
     "type": "liquid",
@@ -74,6 +86,8 @@
     "molar_mass_g_mol": null,
     "Tc_K": null,
     "Pc_Pa": null,
-    "omega": null
+    "omega": null,
+    "gerg_component": null,
+    "coolprop_name": null
   }
 }

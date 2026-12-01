@@ -1,21 +1,25 @@
 """
 CoreFlood Lab — Permeability Matching Tool (single-phase).
 
-Now with EOS-aware compressibility:
+EOS-aware compressibility:
     - Incompressible fluids (liquids): user-supplied c, used verbatim.
-    - Ideal-gas fluids:  c = 1/P computed per cell per timestep from
-      the local pressure. Field shown grayed out; override checkbox
-      allows entering a manual value (e.g. lab-measured c) when the
-      built-in EOS is not appropriate.
+    - Gases: c computed by the selected EOS (ideal gas, Peng-Robinson,
+      GERG-2008 or the CoolProp reference equation) once per timestep
+      at the mean cell pressure of the previous step. Field shown
+      grayed out; override checkbox allows entering a manual value
+      (e.g. lab-measured c) when the built-in EOS is not appropriate.
+    - For gases an "EOS comparison" table evaluates every available
+      model at the back-pressure and temperature, side by side.
 """
 
+import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 import plotly.graph_objects as go
 import plotly.io as pio
 
 from calculators.absolute_perm import match_permeability
-from utils.eos import make_eos, has_critical_properties, EOS_LABELS
+from utils.eos import make_eos, available_eos_models, EOS_LABELS, EOS_SHORT
 from utils.phases import phase_picker, io_buttons
 from utils.ui import (
     inject_shared_css, render_header, input_row, injection_rate_row,
@@ -158,6 +162,56 @@ def render_chart_html(fig, autoplay=False):
     return html_str
 
 
+# ── EOS comparison readout ──────────────────────────────────────────────────
+# Reference for the "Z vs reference" column, best first. CoolProp carries
+# the reference pure-fluid equation (REFPROP's default); GERG-2008 is the
+# fallback when CoolProp is not installed.
+_REFERENCE_ORDER = ("coolprop", "gerg2008")
+
+
+def eos_comparison_table(phase, models, selected, P_Pa, T_K):
+    """
+    Evaluate every available EOS for a gas phase at one (P, T) and return
+    a DataFrame for display, plus the name of the reference model used
+    (or None). A model that fails at this (P, T) gets a row saying so
+    rather than breaking the page.
+    """
+    reference = next((m for m in _REFERENCE_ORDER if m in models), None)
+    z_ref = None
+    if reference is not None:
+        try:
+            z_ref = make_eos(reference, phase=phase).get_z_factor(P_Pa, T_K)
+        except (ValueError, ImportError):
+            z_ref = None
+
+    rows = []
+    for m in models:
+        try:
+            eos = make_eos(m, phase=phase)
+            info = eos.root_info(P_Pa, T_K)
+            z = info["Z"]
+            c = eos.get_compressibility(P_Pa, T_K)
+            rho = eos.get_density(P_Pa, T_K)
+            rows.append({
+                "EOS": EOS_SHORT.get(m, m),
+                "Z": f"{z:.4f}",
+                "c [1/Pa]": f"{c:.3e}",
+                "c vs ideal": f"{(c * P_Pa - 1.0) * 100.0:+.2f} %",
+                "ρ [kg/m³]": "—" if rho is None else f"{rho:.3f}",
+                "Z vs ref.": ("—" if z_ref is None or m == reference
+                              else f"{(z / z_ref - 1.0) * 100.0:+.2f} %"),
+                "State": ("liquid-like" if info["phase_guess"] ==
+                          "liquid-like" else "gas"),
+                "In use": "◀" if m == selected else "",
+            })
+        except (ValueError, ImportError) as e:
+            rows.append({"EOS": EOS_SHORT.get(m, m), "Z": "failed",
+                         "c [1/Pa]": str(e)[:60], "c vs ideal": "",
+                         "ρ [kg/m³]": "", "Z vs ref.": "", "State": "",
+                         "In use": "◀" if m == selected else ""})
+    return pd.DataFrame(rows), reference
+
+
 # ── Absolute Permeability tab ───────────────────────────────────────────────
 with tab_abs:
     left, right = st.columns([1.4, 1])
@@ -180,12 +234,7 @@ with tab_abs:
                     unsafe_allow_html=True)
 
         # Show what EOS is in use and let the user override if they want.
-        if phase["eos_model"] == "incompressible":
-            eos_options = ["incompressible"]
-        else:
-            eos_options = ["ideal_gas"]
-            if has_critical_properties(phase):
-                eos_options.append("peng_robinson")
+        eos_options = available_eos_models(phase)
 
         _default = phase["eos_model"]
         eos_model = st.selectbox(
@@ -196,15 +245,16 @@ with tab_abs:
             format_func=lambda m: EOS_LABELS.get(m, m),
         )
 
-        if eos_model == "peng_robinson":
+        if eos_model in ("peng_robinson", "gerg2008", "coolprop"):
             st.caption(
-                "Peng-Robinson supplies c and density. Viscosity stays "
-                "the constant value from the phase library."
+                f"{EOS_SHORT[eos_model]} supplies c and density. Viscosity "
+                "stays the constant value from the phase library."
             )
         elif (phase["eos_model"] != "incompressible"
-              and not has_critical_properties(phase)):
-            st.caption("No critical properties on this phase — "
-                       "Peng-Robinson unavailable.")
+              and eos_options == ["ideal_gas"]):
+            st.caption("This phase has no critical properties or EOS "
+                       "fluid name — only the ideal-gas model is "
+                       "available.")
 
         eos_is_computed = eos_model != "incompressible"
 
@@ -276,6 +326,32 @@ with tab_abs:
                                     TIME_TO_MIN,     "t",
                                     default_unit="min")
 
+        # Side-by-side EOS readout for gases, at back-pressure and T.
+        if len(eos_options) > 1:
+            with st.expander("EOS comparison at back-pressure",
+                             expanded=False):
+                try:
+                    _P_cmp_Pa = convert(p_val, p_unit, PRESSURE_TO_BAR) * 1e5
+                    _T_cmp_K = convert_temperature(T_val, T_unit)
+                except ValueError:
+                    _P_cmp_Pa = _T_cmp_K = None
+                if _P_cmp_Pa is None or _P_cmp_Pa <= 0 or _T_cmp_K <= 0:
+                    st.caption("Enter a valid back-pressure and "
+                               "temperature to compare models.")
+                else:
+                    _df, _ref = eos_comparison_table(
+                        phase, eos_options, eos_model, _P_cmp_Pa, _T_cmp_K)
+                    st.dataframe(_df, hide_index=True)
+                    st.caption(
+                        f"Evaluated at {_P_cmp_Pa / 1e5:.2f} bar and "
+                        f"{_T_cmp_K - 273.15:.2f} °C. "
+                        + (f"'Z vs ref.' is the deviation from "
+                           f"{EOS_SHORT[_ref]}. " if _ref else "")
+                        + "The choice of EOS does not change the matched "
+                          "permeability: the match uses the steady-state "
+                          "ΔP, which contains no compressibility term."
+                    )
+
         st.markdown("<br>", unsafe_allow_html=True)
         run = st.button("▶ RUN MATCH", type="primary")
 
@@ -320,11 +396,11 @@ with tab_abs:
         # Report the c that the EOS *actually used* at the final pressure.
         P_final_Pa = (final_dp + P_out_bar * 1000.0) * 100.0   # mbar → Pa
         c_used = eos.get_compressibility(P_final_Pa, T_K)
-        z_used = eos.get_z_factor(P_final_Pa, T_K)
-        two_phase = (eos.root_info(P_final_Pa, T_K)["two_phase"]
-                     if hasattr(eos, "root_info") else False)
+        state = eos.root_info(P_final_Pa, T_K)
         result = {
-            "z_used": z_used, "two_phase": two_phase,
+            "z_used": state["Z"], "two_phase": state["two_phase"],
+            "liquid_like": state["phase_guess"] == "liquid-like",
+            "is_gas_eos": eos.name != "incompressible",
             "c_dev_pct": (c_used * P_final_Pa - 1.0) * 100.0,
             "k": k, "t_arr": t_arr, "dp_arr": dp_arr,
             "n_iter": n_iter, "final_dp": final_dp, "error_pct": error_pct,
@@ -338,6 +414,16 @@ with tab_abs:
                     unsafe_allow_html=True)
 
         if result:
+            # Z and "c vs ideal" compare against an ideal gas, which is
+            # meaningless for a liquid's constant c — show them for gas
+            # EOS models only.
+            _row = ('<div style="display: flex; justify-content: '
+                    'space-between;"><span style="color:#9CA3AF;">{}'
+                    '</span><span>{}</span></div>')
+            gas_rows = (
+                _row.format("Z factor", f"{result['z_used']:.4f}")
+                + _row.format("c vs ideal", f"{result['c_dev_pct']:+.2f} %")
+            ) if result["is_gas_eos"] else ""
             st.markdown(
                 f"""
                 <div class="result-box">
@@ -347,8 +433,7 @@ with tab_abs:
                 <div style="font-size: 13px; line-height: 1.9;">
                   <div style="display: flex; justify-content: space-between;"><span style="color:#9CA3AF;">Phase</span><span>{result['phase']}</span></div>
                   <div style="display: flex; justify-content: space-between;"><span style="color:#9CA3AF;">EOS</span><span>{result['eos_name']}</span></div>
-                  <div style="display: flex; justify-content: space-between;"><span style="color:#9CA3AF;">Z factor</span><span>{result['z_used']:.4f}</span></div>
-                  <div style="display: flex; justify-content: space-between;"><span style="color:#9CA3AF;">c vs ideal</span><span>{result['c_dev_pct']:+.2f} %</span></div>
+                  {gas_rows}
                   <div style="display: flex; justify-content: space-between;"><span style="color:#9CA3AF;">Target ΔP</span><span>{result['target_dp']:.2f} mbar</span></div>
                   <div style="display: flex; justify-content: space-between;"><span style="color:#9CA3AF;">Final ΔP</span><span>{result['final_dp']:.2f} mbar</span></div>
                   <div style="display: flex; justify-content: space-between;"><span style="color:#9CA3AF;">Error</span><span style="color:#2DD4BF;">{result['error_pct']:.2f} %</span></div>
@@ -359,12 +444,22 @@ with tab_abs:
                 """,
                 unsafe_allow_html=True,
             )
-            if result["two_phase"]:
+            if result["liquid_like"]:
                 st.warning(
-                    "Operating point is inside the two-phase envelope. "
-                    "The cubic has two physical roots; the lower-Gibbs "
-                    "root was selected. The solver assumes single-phase "
-                    "flow, so treat this result with care."
+                    "At these conditions the EOS puts the fluid in a "
+                    "liquid-like state. The viscosity in use is the "
+                    "phase library's gas value, so the matched k is off "
+                    "by roughly the ratio of the true liquid viscosity "
+                    "to that gas value (4.6× for CO₂ at 20 °C and "
+                    "60 bar). Enter a liquid viscosity for this state, "
+                    "or raise the temperature or lower the pressure."
+                )
+            elif result["two_phase"]:
+                st.info(
+                    "The operating point is close to the vapour-liquid "
+                    "boundary: the EOS has a second, less stable state "
+                    "here. The state with the lower Gibbs energy (the "
+                    "gas) was used."
                 )
         else:
             st.markdown(
@@ -422,8 +517,19 @@ with tab_about:
         **EOS options:**
         - *Incompressible* — constant c supplied by the user (typical for
           liquids at core-flood conditions).
-        - *Ideal gas* — c = 1/P computed automatically from the local
-          cell pressure at each timestep.
+        - *Ideal gas* — c = 1/P.
+        - *Peng-Robinson* (1976) — cubic EOS from the critical
+          properties; lower-Gibbs root selected.
+        - *GERG-2008* (Kunz & Wagner 2012) — the natural-gas standard
+          (ISO 20765-2), as published, via NIST's AGA8 code.
+        - *Reference (CoolProp)* — the most accurate published equation
+          for each pure fluid (e.g. Leachman 2009 for H₂, Span–Wagner
+          1996 for CO₂), as used by default in NIST REFPROP.
+
+        Gas models evaluate c once per timestep at the mean cell
+        pressure of the previous step. The EOS sets only how fast the
+        pressure approaches steady state; the matched permeability
+        comes from the steady-state ΔP and does not depend on it.
 
         **History matching:**
         Given a target ΔP measured in the lab, the **Nelder-Mead**

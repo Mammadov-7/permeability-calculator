@@ -108,6 +108,8 @@ def phase_picker(key_prefix, default=None):
         "Tc_K":             base.get("Tc_K", None),
         "Pc_Pa":            base.get("Pc_Pa", None),
         "omega":            base.get("omega", None),
+        "gerg_component":   base.get("gerg_component", None),
+        "coolprop_name":    base.get("coolprop_name", None),
     }
 
 
@@ -169,6 +171,8 @@ def _custom_phase_form(key_prefix):
         "Tc_K": None,
         "Pc_Pa": None,
         "omega": None,
+        "gerg_component": None,
+        "coolprop_name": None,
     }
 
 
