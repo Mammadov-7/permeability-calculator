@@ -303,6 +303,7 @@ if run_clicked:
                          n_cells=int(n_cells))
     status = st.empty()
     bar = st.progress(0.0)
+    detail = st.empty()
 
     if use_synthetic:
         status.info("Generating the synthetic dataset at the truth "
@@ -334,22 +335,39 @@ if run_clicked:
     total = len(optimizers)
 
     def _on_run(i, n, name):
-        bar.progress(min((i - 1) / n, 1.0))
         status.info(f"Run {i}/{n} — {name}")
 
-    try:
-        runs = run_optimizer_comparison(
-            inp, data, fit_mask, optimizers=optimizers,
-            max_iter=int(max_iter), on_run=_on_run,
+    def _on_progress(i, n, name, call_i, expected, objective, elapsed):
+        # Progress spans all runs: completed ones plus this one's fraction.
+        frac = ((i - 1) + min(call_i / expected, 1.0)) / n
+        bar.progress(min(frac, 1.0))
+        mins, secs = divmod(int(elapsed), 60)
+        detail.markdown(
+            f'<div class="metric-card">'
+            f'<b>{name}</b> — forward call '
+            f'<code>{call_i}</code> of ~<code>{expected}</code> · '
+            f'objective <code>{objective:.4g}</code> · '
+            f'elapsed <code>{mins}m {secs:02d}s</code><br>'
+            f'<span style="color:#6B7785">If the call count stops '
+            f'climbing, the run has stalled.</span></div>',
+            unsafe_allow_html=True,
         )
+
+    try:
+        with st.spinner("Running optimizers…"):
+            runs = run_optimizer_comparison(
+                inp, data, fit_mask, optimizers=optimizers,
+                max_iter=int(max_iter), on_run=_on_run,
+                on_progress=_on_progress,
+            )
     except Exception as e:
-        bar.empty(); status.empty()
+        bar.empty(); status.empty(); detail.empty()
         st.error(f"Comparison failed: {e}")
         st.stop()
 
     truth_kr = attach_kr_curves(runs, inp, truth_params=truth_params)
 
-    bar.empty(); status.empty()
+    bar.empty(); status.empty(); detail.empty()
     st.session_state["cmp_data"] = data
     st.session_state["cmp_runs"] = runs
     st.session_state["cmp_truth_kr"] = truth_kr
