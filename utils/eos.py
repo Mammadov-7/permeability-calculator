@@ -576,6 +576,55 @@ class CoolPropEOS(EOS):
                 f"c = {c:.3e} /Pa ({dev:+.2f}% vs ideal)")
 
 
+# ── Reference properties for diagnostics ──────────────────────────────────
+def reference_fluid_properties(phase, P_Pa, T_K):
+    """
+    Reference-equation properties of a pure gas phase at (P, T), from
+    CoolProp: viscosity, density, and the critical point. Used only for
+    diagnostics in the UI — nothing here feeds the solver.
+
+    Returns None if CoolProp is not installed, the phase has no
+    `coolprop_name`, or CoolProp cannot evaluate the state.
+
+    Keys: mu_cP, rho_kg_m3, rho_c_kg_m3, T_c_K, p_c_Pa, state
+    """
+    CP = _import_coolprop()
+    name = phase.get("coolprop_name") if phase else None
+    if CP is None or not name or P_Pa <= 0.0 or T_K <= 0.0:
+        return None
+    try:
+        AS = CP.AbstractState("HEOS", name)
+        AS.update(CP.PT_INPUTS, float(P_Pa), float(T_K))
+        out = {
+            "mu_cP":       AS.viscosity() * 1000.0,       # Pa.s -> cP
+            "rho_kg_m3":   AS.rhomass(),
+            "rho_c_kg_m3": AS.rhomass_critical(),
+            "T_c_K":       AS.T_critical(),
+            "p_c_Pa":      AS.p_critical(),
+        }
+    except ValueError:
+        return None
+    out["state"] = classify_state(out["rho_kg_m3"], P_Pa, T_K,
+                                  out["rho_c_kg_m3"], out["T_c_K"],
+                                  out["p_c_Pa"])
+    return out
+
+
+def classify_state(rho_kg_m3, P_Pa, T_K, rho_c_kg_m3, T_c_K, p_c_Pa):
+    """
+    Label a pure-fluid state the way REFPROP and CoolProp do: gas, liquid
+    or supercritical — with "dense" added above the critical density,
+    where a supercritical fluid behaves like a liquid (CO2 at 60 C and
+    200 bar: 724 kg/m3, 1.55 x the critical density).
+    """
+    dense = rho_kg_m3 > rho_c_kg_m3
+    if T_K < T_c_K:
+        return "liquid" if dense else "gas"
+    if P_Pa >= p_c_Pa:
+        return "supercritical (dense)" if dense else "supercritical"
+    return "supercritical (dense)" if dense else "gas"
+
+
 # ── Factory ────────────────────────────────────────────────────────────────
 EOS_REGISTRY = {
     "incompressible": IncompressibleEOS,

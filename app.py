@@ -19,7 +19,10 @@ import plotly.graph_objects as go
 import plotly.io as pio
 
 from calculators.absolute_perm import match_permeability
-from utils.eos import make_eos, available_eos_models, EOS_LABELS, EOS_SHORT
+from utils.eos import (
+    make_eos, available_eos_models, EOS_LABELS, EOS_SHORT,
+    reference_fluid_properties, classify_state,
+)
 from utils.phases import phase_picker, io_buttons
 from utils.ui import (
     inject_shared_css, render_header, input_row, injection_rate_row,
@@ -168,14 +171,34 @@ def render_chart_html(fig, autoplay=False):
 # fallback when CoolProp is not installed.
 _REFERENCE_ORDER = ("coolprop", "gerg2008")
 
+# Warn when the library viscosity differs from the reference viscosity at
+# the run conditions by more than this fraction. k scales linearly with
+# viscosity, so a 10% viscosity error is a 10% error in the matched k.
+VISCOSITY_WARN_FRAC = 0.10
+
+
+def _state_label(eos_info, rho, ref, P_Pa, T_K):
+    """State for one table row: classified from that model's own density
+    against the reference critical point when CoolProp is available,
+    otherwise from the model's own liquid-like flag."""
+    if rho is None:
+        return "—"
+    if ref is not None:
+        return classify_state(rho, P_Pa, T_K, ref["rho_c_kg_m3"],
+                              ref["T_c_K"], ref["p_c_Pa"])
+    return "liquid-like" if eos_info["phase_guess"] == "liquid-like" \
+        else "gas"
+
 
 def eos_comparison_table(phase, models, selected, P_Pa, T_K):
     """
     Evaluate every available EOS for a gas phase at one (P, T) and return
-    a DataFrame for display, plus the name of the reference model used
-    (or None). A model that fails at this (P, T) gets a row saying so
-    rather than breaking the page.
+    a DataFrame for display, the name of the reference model used (or
+    None), and the CoolProp reference properties (or None). A model that
+    fails at this (P, T) gets a row saying so rather than breaking the
+    page.
     """
+    ref_props = reference_fluid_properties(phase, P_Pa, T_K)
     reference = next((m for m in _REFERENCE_ORDER if m in models), None)
     z_ref = None
     if reference is not None:
@@ -200,8 +223,7 @@ def eos_comparison_table(phase, models, selected, P_Pa, T_K):
                 "ρ [kg/m³]": "—" if rho is None else f"{rho:.3f}",
                 "Z vs ref.": ("—" if z_ref is None or m == reference
                               else f"{(z / z_ref - 1.0) * 100.0:+.2f} %"),
-                "State": ("liquid-like" if info["phase_guess"] ==
-                          "liquid-like" else "gas"),
+                "State": _state_label(info, rho, ref_props, P_Pa, T_K),
                 "In use": "◀" if m == selected else "",
             })
         except (ValueError, ImportError) as e:
@@ -209,7 +231,29 @@ def eos_comparison_table(phase, models, selected, P_Pa, T_K):
                          "c [1/Pa]": str(e)[:60], "c vs ideal": "",
                          "ρ [kg/m³]": "", "Z vs ref.": "", "State": "",
                          "In use": "◀" if m == selected else ""})
-    return pd.DataFrame(rows), reference
+    return pd.DataFrame(rows), reference, ref_props
+
+
+def viscosity_warning_text(phase_name, mu_in_use_cP, ref, P_Pa, T_K, k_mD):
+    """
+    Warning text when the viscosity in use is off from the reference
+    viscosity at the run conditions, else None. The matched k scales with
+    the viscosity used, so the corrected estimate is k * mu_ref / mu_used.
+    """
+    if ref is None or mu_in_use_cP <= 0:
+        return None
+    ratio = ref["mu_cP"] / mu_in_use_cP
+    if abs(ratio - 1.0) <= VISCOSITY_WARN_FRAC:
+        return None
+    return (
+        f"Viscosity check: at {P_Pa / 1e5:.2f} bar and "
+        f"{T_K - 273.15:.2f} °C, {phase_name} is {ref['state']} with a "
+        f"reference viscosity of {ref['mu_cP']:.4f} cP, but "
+        f"{mu_in_use_cP:.4f} cP is in use. The matched k scales with "
+        f"viscosity, so it is off by a factor of {ratio:.2f} — the true "
+        f"k is closer to {k_mD * ratio:.2f} mD. Enter "
+        f"{ref['mu_cP']:.4f} cP in the Viscosity field and run again."
+    )
 
 
 # ── Absolute Permeability tab ───────────────────────────────────────────────
@@ -339,17 +383,28 @@ with tab_abs:
                     st.caption("Enter a valid back-pressure and "
                                "temperature to compare models.")
                 else:
-                    _df, _ref = eos_comparison_table(
+                    _df, _ref, _props = eos_comparison_table(
                         phase, eos_options, eos_model, _P_cmp_Pa, _T_cmp_K)
                     st.dataframe(_df, hide_index=True)
+                    _mu_line = ""
+                    if _props is not None and phase["viscosity_cP"] > 0:
+                        _mu_line = (
+                            f"Reference viscosity here: "
+                            f"{_props['mu_cP']:.4f} cP against "
+                            f"{phase['viscosity_cP']:.4f} cP in use "
+                            f"({_props['mu_cP'] / phase['viscosity_cP']:.2f}"
+                            f"×). "
+                        )
                     st.caption(
                         f"Evaluated at {_P_cmp_Pa / 1e5:.2f} bar and "
                         f"{_T_cmp_K - 273.15:.2f} °C. "
                         + (f"'Z vs ref.' is the deviation from "
                            f"{EOS_SHORT[_ref]}. " if _ref else "")
+                        + _mu_line
                         + "The choice of EOS does not change the matched "
                           "permeability: the match uses the steady-state "
-                          "ΔP, which contains no compressibility term."
+                          "ΔP, which contains no compressibility term. "
+                          "The viscosity does change it."
                     )
 
         st.markdown("<br>", unsafe_allow_html=True)
@@ -397,7 +452,13 @@ with tab_abs:
         P_final_Pa = (final_dp + P_out_bar * 1000.0) * 100.0   # mbar → Pa
         c_used = eos.get_compressibility(P_final_Pa, T_K)
         state = eos.root_info(P_final_Pa, T_K)
+        # Viscosity check against the reference equation. Independent of
+        # the EOS choice: it applies to any phase with a CoolProp name.
+        ref_props = reference_fluid_properties(phase, P_final_Pa, T_K)
         result = {
+            "mu_warning": viscosity_warning_text(
+                phase["name"], mu_cP, ref_props, P_final_Pa, T_K, k),
+            "mu_checked": ref_props is not None,
             "z_used": state["Z"], "two_phase": state["two_phase"],
             "liquid_like": state["phase_guess"] == "liquid-like",
             "is_gas_eos": eos.name != "incompressible",
@@ -444,7 +505,12 @@ with tab_abs:
                 """,
                 unsafe_allow_html=True,
             )
-            if result["liquid_like"]:
+            if result["mu_warning"]:
+                st.warning(result["mu_warning"])
+            elif result["mu_checked"]:
+                pass    # viscosity verified within tolerance — no warning
+            elif result["liquid_like"]:
+                # Fallback when CoolProp is unavailable for this phase.
                 st.warning(
                     "At these conditions the EOS puts the fluid in a "
                     "liquid-like state. The viscosity in use is the "
@@ -454,7 +520,7 @@ with tab_abs:
                     "60 bar). Enter a liquid viscosity for this state, "
                     "or raise the temperature or lower the pressure."
                 )
-            elif result["two_phase"]:
+            if result["two_phase"] and not result["liquid_like"]:
                 st.info(
                     "The operating point is close to the vapour-liquid "
                     "boundary: the EOS has a second, less stable state "
