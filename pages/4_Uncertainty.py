@@ -29,9 +29,10 @@ from utils.pc_models import pc_models_for_process
 from utils.phases import get_all_phases
 from utils.plotting import render_chart_html
 from utils.uncertainty import (
-    prepare_inputs, default_priors, priors_from_runs, sample_priors,
-    run_monte_carlo, percentile_band, summary_table, samples_table,
-    max_recovery_factor, _recovery_factor,
+    prepare_inputs, default_priors, priors_from_runs, screen_runs_by_fit,
+    sample_priors, run_monte_carlo, percentile_band, summary_table,
+    samples_table, max_recovery_factor, _recovery_factor,
+    FIT_SCREEN_LEVEL,
 )
 from utils.uncertainty_plots import (
     build_dp_envelope, build_profile_envelope, build_histogram,
@@ -149,6 +150,13 @@ st.markdown('<div class="section-label">▌ PRIORS</div>',
 cmp_runs = st.session_state.get("cmp_runs")
 cmp_mask = st.session_state.get("cmp_mask")
 
+
+def _runs_signature(runs):
+    """Identifies a Comparison result, so a stale screen report can be
+    recognised after a new Comparison run."""
+    # str() so a failed run's NaN SSE still compares equal to itself.
+    return tuple((r.get("label"), str(r.get("sse"))) for r in (runs or []))
+
 c_fill, c_note = st.columns([1, 3])
 with c_fill:
     fill_clicked = st.button(
@@ -160,22 +168,76 @@ with c_note:
     if cmp_runs and cmp_mask:
         st.caption("Sets each prior to the range the optimizers landed "
                    "in on the last Comparison run, widened by 10% at "
-                   "each end.")
+                   "each end. Only runs whose fit is statistically as "
+                   "good as the best one count (Δχ² screen).")
     else:
         st.caption("No Comparison run in this session. Run the "
                    "Comparison page first to derive priors from it, or "
                    "set the ranges by hand below.")
 
 if fill_clicked:
+    n_free_cmp = sum(1 for m in cmp_mask if m)
+    screen = screen_runs_by_fit(cmp_runs, n_free_cmp)
     derived = priors_from_runs(cmp_runs, model_cls, cmp_mask)
     if derived:
         for name, p in derived.items():
             st.session_state[f"unc_kind_{name}"] = "uniform"
             st.session_state[f"unc_lo_{name}"] = float(p["lo"])
             st.session_state[f"unc_hi_{name}"] = float(p["hi"])
-        st.success("Priors set from the Comparison run.")
+        st.session_state["unc_screen"] = {
+            "rows": screen["rows"], "threshold": screen["threshold"],
+            "sigma_mbar": screen["sigma_mbar"],
+            "sigma_source": screen["sigma_source"], "note": screen["note"],
+            "n_kept": len(screen["kept"]),
+            "n_rejected": len(screen["rejected"]),
+            "n_free": n_free_cmp, "signature": _runs_signature(cmp_runs),
+        }
     else:
+        st.session_state.pop("unc_screen", None)
         st.warning("That Comparison run has no usable fits.")
+
+# Report of which runs set the priors. Kept in session state so it stays
+# visible after the page reruns, not only on the click — but hidden once
+# a newer Comparison run has replaced the one it describes.
+_screen = st.session_state.get("unc_screen")
+if _screen and _screen["signature"] != _runs_signature(cmp_runs):
+    _screen = None
+if _screen:
+    _n_kept, _n_all = _screen["n_kept"], len(_screen["rows"])
+    st.success(f"Priors set from {_n_kept} of {_n_all} Comparison runs.")
+    with st.expander("Which runs set the priors (Δχ² screen)",
+                     expanded=_screen["n_rejected"] > 0):
+        st.dataframe(
+            [{"Optimizer": r["optimizer"],
+              "χ²_red": (f"{r['chi2_red']:.3f}"
+                         if np.isfinite(r["chi2_red"]) else "—"),
+              "Δχ² vs best": (f"{r['delta_chi2']:.2f}"
+                              if np.isfinite(r["delta_chi2"]) else "—"),
+              "Used": "yes" if r["kept"] else "no — fit significantly "
+                                                "worse"}
+             for r in _screen["rows"]],
+            hide_index=True,
+        )
+        if _screen["note"]:
+            st.caption(_screen["note"])
+        else:
+            _src = ("known from the synthetic data"
+                    if _screen["sigma_source"] == "known"
+                    else "estimated from the best fit")
+            st.caption(
+                f"A run is used when its total χ² is within "
+                f"{_screen['threshold']:.2f} of the best run's — the "
+                f"{FIT_SCREEN_LEVEL:.0%} joint confidence limit for "
+                f"{_screen['n_free']} free parameters. Noise level "
+                f"σ = {_screen['sigma_mbar']:.3f} mbar, {_src}."
+            )
+        if _n_kept == 1:
+            st.caption(
+                "Only one run passed, so each prior is a ±5% band around "
+                "it. That reflects how few fits were available, not how "
+                "well the data determines the parameters — the full "
+                "uncertainty needs posterior sampling (MCMC, Step 3.3)."
+            )
 
 seed_priors = default_priors(model_cls, base_params, vary_mask)
 priors = {}

@@ -14,8 +14,10 @@ predicts from them?
 Method
 ------
 1. Each free parameter gets a prior — uniform (lo, hi) or Gaussian
-   (mean, sd). Widths normally come from a Step 3.1 run: the spread the
-   optimizers produced IS the uncertainty the data leaves behind.
+   (mean, sd). Widths normally come from a Step 3.1 run: the spread of
+   the optimizers whose fits pass a Delta chi-squared screen (see
+   screen_runs_by_fit). Runs that fit significantly worse are dropped,
+   so an optimizer that stopped early cannot widen the prior.
 2. Draw N samples by Latin hypercube in the unit cube, then map each
    coordinate through its prior's inverse CDF. LHS rather than plain
    random sampling because it covers each parameter's range evenly at
@@ -45,12 +47,15 @@ import time
 
 import numpy as np
 import pandas as pd
-from scipy.stats import qmc, norm
+from scipy.stats import qmc, norm, chi2
 
 from utils.kr_models import get_model_class
 
 
 PRIOR_KINDS = ["uniform", "gaussian"]
+
+# Confidence level for the Delta-chi-squared screen in screen_runs_by_fit.
+FIT_SCREEN_LEVEL = 0.95
 
 
 # -- Input preparation ------------------------------------------------------
@@ -92,17 +97,119 @@ def default_priors(model_cls, base_params, fit_mask, rel_width=0.20):
     return priors
 
 
-def priors_from_runs(runs, model_cls, fit_mask, pad_frac=0.10):
+def _n_points_of(run):
+    """
+    Number of data points behind a run, recovered from its stored SSE and
+    RMSE (comparison._record sets rmse = sqrt(sse / n_points)). Works on
+    runs already held in a session, which carry no n_points field.
+    """
+    sse, rmse = run.get("sse"), run.get("rmse")
+    if sse is None or rmse is None or not np.isfinite(sse) \
+            or not np.isfinite(rmse) or rmse <= 0.0:
+        return None
+    return int(round(float(sse) / float(rmse) ** 2))
+
+
+def screen_runs_by_fit(runs, n_free, level=FIT_SCREEN_LEVEL):
+    """
+    Keep only the runs whose fit is statistically as good as the best one.
+
+    Rule — Delta chi-squared relative to the best run
+    --------------------------------------------------
+    For each run, Delta chi2 = (SSE - SSE_best) / sigma^2. A run is kept
+    when Delta chi2 <= chi2.ppf(level, n_free): the boundary of the joint
+    confidence region for n_free parameters (9.49 for four at 95%). This
+    is the standard least-squares confidence-region rule (Press et al.,
+    Numerical Recipes, Sec. 15.6). It needs no hand-picked tolerance,
+    unlike a fixed cut on reduced chi-squared.
+
+    Why it is needed: an optimizer that stopped early (DE on a small
+    budget) reports parameters that fit the data worse than the best run.
+    Letting it widen the prior makes the prior wider for the wrong reason.
+
+    Noise level sigma
+    -----------------
+    Synthetic data: recovered from each run's reduced chi-squared,
+    chi2_red = SSE / (sigma^2 * (n - n_free)), so it is the known noise.
+    Uploaded data (no chi2_red): estimated from the best fit as
+    sigma^2 = SSE_best / (n - n_free), i.e. assuming the best fit is as
+    good as the noise allows — the usual practice when sigma is unknown.
+
+    Returns dict:
+        kept, rejected   lists of run dicts
+        rows             one dict per fitted run, for display
+        threshold        the Delta chi2 limit used
+        sigma_mbar       the noise level used (None if screening was
+                         impossible)
+        sigma_source     "known" | "estimated" | None
+        note             explanation when screening was skipped, else ""
+    """
+    fitted = [r for r in runs if r.get("fitted_params")]
+    threshold = float(chi2.ppf(level, max(int(n_free), 1)))
+    out = {"kept": list(fitted), "rejected": [], "rows": [],
+           "threshold": threshold, "sigma_mbar": None,
+           "sigma_source": None, "note": ""}
+    if not fitted:
+        out["note"] = "No run produced a fit."
+        return out
+
+    best = min(fitted, key=lambda r: r["sse"])
+    sse_best = float(best["sse"])
+    n = _n_points_of(best)
+    dof = (n - int(n_free)) if n else None
+
+    sigma2, source = None, None
+    if dof and dof > 0:
+        c_best = best.get("chi2_red")
+        if c_best is not None and np.isfinite(c_best) and c_best > 0:
+            sigma2, source = sse_best / (float(c_best) * dof), "known"
+        elif sse_best > 0:
+            sigma2, source = sse_best / dof, "estimated"
+
+    if not sigma2 or sigma2 <= 0 or not np.isfinite(sigma2):
+        out["note"] = ("No noise level could be found (noise-free data or "
+                       "missing fit statistics), so all fitted runs were "
+                       "kept unscreened.")
+        out["rows"] = [{"optimizer": r["label"], "chi2_red": r["chi2_red"],
+                        "delta_chi2": np.nan, "kept": True}
+                       for r in fitted]
+        return out
+
+    kept, rejected, rows = [], [], []
+    for r in fitted:
+        d = (float(r["sse"]) - sse_best) / sigma2
+        ok = d <= threshold
+        (kept if ok else rejected).append(r)
+        rows.append({"optimizer": r["label"], "chi2_red": r["chi2_red"],
+                     "delta_chi2": d, "kept": ok})
+
+    out.update(kept=kept, rejected=rejected, rows=rows,
+               sigma_mbar=float(np.sqrt(sigma2)), sigma_source=source)
+    return out
+
+
+def priors_from_runs(runs, model_cls, fit_mask, pad_frac=0.10,
+                     screen=True):
     """
     Build priors from a Step 3.1 comparison result: for each free
     parameter, a uniform prior spanning the range the optimizers landed
     in, widened by pad_frac of that range at each end.
 
-    This is the honest version — the disagreement between optimizers that
-    fit the data equally well IS the uncertainty the data leaves behind.
+    With screen=True (default) only runs that pass screen_runs_by_fit
+    count — runs whose fit is significantly worse than the best are
+    dropped first. The screen keeps the best run by construction and is
+    idempotent, so passing already-screened runs gives the same result.
+
+    Note what this can and cannot do: it stops bad fits from widening the
+    prior, but when the good fits all agree on a wrong answer the prior
+    is narrow and wrong. Only sampling the posterior (Step 3.3, MCMC)
+    shows the full range the data allows.
     Returns None if the runs carry no usable fits.
     """
     good = [r for r in runs if r.get("fitted_params")]
+    if screen and good:
+        n_free = sum(1 for m in fit_mask if m)
+        good = screen_runs_by_fit(good, n_free)["kept"]
     if not good:
         return None
 
