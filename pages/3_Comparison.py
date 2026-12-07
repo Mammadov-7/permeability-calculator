@@ -374,6 +374,10 @@ if run_clicked:
     st.session_state["cmp_truth"] = truth_params
     st.session_state["cmp_mask"] = list(fit_mask)
     st.session_state["cmp_guess"] = dict(inp["kr"]["params"])
+    # The exact inputs the fits ran with (grid override, Pc forced off,
+    # shared initial guess) — the Posterior page samples with these so its
+    # likelihood matches the optimizers' objective function exactly.
+    st.session_state["cmp_inp"] = copy.deepcopy(inp)
 
 # -- Results ----------------------------------------------------------------
 runs = st.session_state.get("cmp_runs")
