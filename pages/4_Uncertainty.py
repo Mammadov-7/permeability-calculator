@@ -37,6 +37,7 @@ from utils.uncertainty import (
 from utils.uncertainty_plots import (
     build_dp_envelope, build_profile_envelope, build_histogram,
 )
+from utils.posterior import diagnose, posterior_draws
 
 st.set_page_config(
     page_title="CoreFlood Lab — Forward Uncertainty",
@@ -44,6 +45,8 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+from utils.maintenance import maintenance_gate
+maintenance_gate()
 
 inject_shared_css()
 render_header("CoreFlood Lab — Forward Uncertainty")
@@ -322,7 +325,33 @@ force_pc_off = st.checkbox(
          "roughly ten, and the uncertainty being propagated is in kr.",
 )
 
-ready = len(free_names) > 0
+# -- Optional: draw samples from the Step 3.3 posterior ----------------------
+# The ranges above treat each parameter independently. The posterior keeps
+# the trade-offs between parameters (e.g. kr_inj_max against n_disp), so
+# predictions drawn from it carry the uncertainty the data really leaves.
+post_res = st.session_state.get("post_result")
+use_posterior = False
+if post_res:
+    post_prob = post_res["problem"]
+    if post_prob.model_name != tp_inputs["kr"]["model"]:
+        st.caption(f"A posterior exists for the {post_prob.model_name} "
+                   f"model, but this page uses "
+                   f"{tp_inputs['kr']['model']} — it cannot be used here.")
+    else:
+        post_diag = diagnose(post_res["arrays"])
+        use_posterior = st.checkbox(
+            "Draw samples from the posterior (Step 3.3) instead of the "
+            "ranges above",
+            key="unc_use_post",
+            help="Each Monte Carlo sample is one parameter set from the "
+                 "posterior, so parameters that trade off against each "
+                 "other move together. Parameters the posterior did not "
+                 "sample stay at their base value.")
+        if use_posterior and not post_diag["converged"]:
+            st.caption("That posterior chain is not converged (preview "
+                       "only), so the predictions are indicative.")
+
+ready = len(free_names) > 0 or use_posterior
 if not ready:
     st.markdown('<div class="error-box">⛔ Select at least one parameter '
                 'to vary.</div>', unsafe_allow_html=True)
@@ -337,8 +366,12 @@ if run_clicked:
     status = st.empty()
     bar = st.progress(0.0)
 
-    samples = sample_priors(priors, model_cls, int(n_samples),
-                            seed=int(seed))
+    if use_posterior:
+        samples = posterior_draws(post_res, int(n_samples), seed=int(seed))
+        priors = {"source": "posterior (Step 3.3)"}
+    else:
+        samples = sample_priors(priors, model_cls, int(n_samples),
+                                seed=int(seed))
 
     # One run at the base parameters, for a reference line on each
     # histogram: the single-point prediction the bands are spread around.

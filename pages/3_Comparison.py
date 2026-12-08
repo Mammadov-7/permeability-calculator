@@ -44,6 +44,8 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+from utils.maintenance import maintenance_gate
+maintenance_gate()
 
 inject_shared_css()
 render_header("CoreFlood Lab — Optimizer Comparison")
