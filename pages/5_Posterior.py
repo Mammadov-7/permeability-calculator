@@ -37,8 +37,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
-from utils.maintenance import maintenance_gate
-maintenance_gate()
 
 inject_shared_css()
 render_header("CoreFlood Lab — Posterior (MCMC)")
@@ -185,7 +183,8 @@ if problem is not None:
         bar.empty(); status.empty()
         st.session_state["post_result"] = {
             "problem": problem, "arrays": chain_arrays(sampler),
-            "source": "preview run in the app",
+            "source": (f"preview run in the app (seed {int(seed)}, "
+                       f"{int(nwalkers)} walkers × {int(nsteps)} steps)"),
         }
 
 # -- Long run on your own computer -----------------------------------------------

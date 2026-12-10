@@ -115,7 +115,10 @@ def main():
         from multiprocessing import Pool
         pool = Pool(n_workers)
 
-    sampler = make_sampler(problem, nwalkers, backend=backend, pool=pool)
+    # Fresh runs are seeded (reproducible); a resumed run continues the
+    # random state saved in the file.
+    sampler = make_sampler(problem, nwalkers, backend=backend, pool=pool,
+                           seed=None if resume else args.seed)
     start_state = p0 if p0 is not None else backend.get_last_sample()
     remaining = max(int(args.max_steps) - backend.iteration, 0)
 
@@ -158,4 +161,4 @@ def main():
 
 
 if __name__ == "__main__":      # required for multiprocessing on Windows
-    main() 
+    main()

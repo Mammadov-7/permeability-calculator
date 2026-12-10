@@ -269,12 +269,21 @@ def problem_from_comparison(inp, data, runs, fit_mask):
 
 
 # -- Running ------------------------------------------------------------------
-def make_sampler(problem, nwalkers, backend=None, pool=None):
+def make_sampler(problem, nwalkers, backend=None, pool=None, seed=None):
+    """
+    emcee copies NumPy's global random state when the sampler is created,
+    so without an explicit seed two runs differ even with the same start.
+    Passing seed makes the whole run reproducible. When resuming from a
+    backend, leave seed as None so the saved random state carries on.
+    """
     import emcee
-    return emcee.EnsembleSampler(
+    sampler = emcee.EnsembleSampler(
         int(nwalkers), problem.ndim, problem.log_prob,
         backend=backend, pool=pool, blobs_dtype=[("sse", float)],
     )
+    if seed is not None:
+        sampler.random_state = np.random.RandomState(int(seed)).get_state()
+    return sampler
 
 
 def run_chain(problem, nwalkers, nsteps, p0=None, seed=0, backend=None,
@@ -283,9 +292,12 @@ def run_chain(problem, nwalkers, nsteps, p0=None, seed=0, backend=None,
     Run (or, with a backend that already holds steps and p0=None, resume)
     an emcee chain. on_step(i, nsteps, sampler) is called after each step.
     """
-    sampler = make_sampler(problem, nwalkers, backend=backend, pool=pool)
+    resuming = (p0 is None and backend is not None
+                and backend.iteration > 0)
+    sampler = make_sampler(problem, nwalkers, backend=backend, pool=pool,
+                           seed=None if resuming else seed)
     if p0 is None:
-        if backend is not None and backend.iteration > 0:
+        if resuming:
             p0 = backend.get_last_sample()
         else:
             p0 = problem.initial_walkers(nwalkers, seed=seed)
