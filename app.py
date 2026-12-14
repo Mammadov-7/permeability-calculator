@@ -12,18 +12,18 @@ EOS-aware compressibility:
       model at the back-pressure and temperature, side by side.
 """
 
+import numpy as np
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 import plotly.graph_objects as go
-import plotly.io as pio
 
-from calculators.absolute_perm import match_permeability
+from calculators.absolute_perm import match_permeability, diffusion_time_s
 from utils.eos import (
     make_eos, available_eos_models, EOS_LABELS, EOS_SHORT,
     reference_fluid_properties, classify_state,
 )
 from utils.phases import phase_picker, io_buttons
+from utils.plotting import show_chart
 from utils.ui import (
     inject_shared_css, render_header, input_row, injection_rate_row,
 )
@@ -56,7 +56,14 @@ AXIS_TITLE_FONT = dict(color="#0B1014", family="Courier New", size=15)
 AXIS_TICK_FONT  = dict(color="#0B1014", family="Courier New", size=13)
 
 
-def _apply_layout(fig, t_max, y_max, title):
+def _apply_layout(fig, t_max, y_max, title, t_min_log=None):
+    """t_min_log: None for a linear time axis from 0; otherwise the
+    first time shown on a logarithmic time axis."""
+    if t_min_log is None:
+        x_axis_extra = dict(range=[0, t_max], type="linear")
+    else:
+        x_axis_extra = dict(range=[np.log10(t_min_log), np.log10(t_max)],
+                            type="log")
     fig.update_layout(
         title=dict(text=title, font=dict(family="Courier New",
                                          color="#111827", size=14)),
@@ -64,7 +71,7 @@ def _apply_layout(fig, t_max, y_max, title):
             title=dict(text="<b>Time [min]</b>", font=AXIS_TITLE_FONT),
             tickfont=AXIS_TICK_FONT,
             gridcolor="#D1D5DB", zerolinecolor="#0B1014",
-            linecolor="#0B1014", range=[0, t_max],
+            linecolor="#0B1014", **x_axis_extra,
         ),
         yaxis=dict(
             title=dict(text="<b>ΔP [mbar]</b>", font=AXIS_TITLE_FONT),
@@ -93,7 +100,15 @@ def build_empty_chart(t_max, target_dp):
     return fig
 
 
-def build_animated_chart(t_arr, dp_arr, t_max, target_dp, k_value):
+def build_animated_chart(t_arr, dp_arr, t_max, target_dp, k_value,
+                         log_time=False):
+    t_min_log = None
+    if log_time:
+        # A log axis cannot show t = 0: drop the origin point.
+        keep = [i for i, t in enumerate(t_arr) if t > 0]
+        t_arr = [t_arr[i] for i in keep]
+        dp_arr = [dp_arr[i] for i in keep]
+        t_min_log = t_arr[0]
     n_total  = len(t_arr)
     n_frames = 60
     step     = max(1, n_total // n_frames)
@@ -133,38 +148,9 @@ def build_animated_chart(t_arr, dp_arr, t_max, target_dp, k_value):
 
     y_top = max(target_dp * 1.25, max(dp_arr) * 1.1)
     _apply_layout(fig, t_max, y_top,
-                  f"History-Matched Result — k = {k_value:.2f} mD")
+                  f"History-Matched Result — k = {k_value:.2f} mD",
+                  t_min_log=t_min_log)
     return fig
-
-
-def render_chart_html(fig, autoplay=False):
-    html_str = pio.to_html(
-        fig, include_plotlyjs="cdn", full_html=False,
-        config={"displayModeBar": False, "responsive": True},
-    )
-    if autoplay:
-        html_str += """
-<script>
-(function(){
-    function tryStart(attempts){
-        var plots = document.getElementsByClassName('plotly-graph-div');
-        if ((plots.length === 0 || typeof Plotly === 'undefined') && attempts < 30) {
-            setTimeout(function(){ tryStart(attempts + 1); }, 100);
-            return;
-        }
-        if (plots.length > 0 && typeof Plotly !== 'undefined') {
-            Plotly.animate(plots[plots.length - 1], null, {
-                frame: {duration: 30, redraw: true},
-                transition: {duration: 0},
-                mode: 'immediate'
-            });
-        }
-    }
-    setTimeout(function(){ tryStart(0); }, 200);
-})();
-</script>
-"""
-    return html_str
 
 
 # ── EOS comparison readout ──────────────────────────────────────────────────
@@ -444,7 +430,7 @@ with tab_abs:
                 L_cm=L_cm, A_cm2=A_cm2, phi=phi_frac,
                 mu_cP=mu_cP, eos=eos, T_K=T_K,
                 q_ml_min=q_ml_min, P_out_bar=P_out_bar,
-                total_time_mins=total_time_min, dt_mins=1.0,
+                total_time_mins=total_time_min,
                 target_dp_mbar=target_dp_mbar,
             )
 
@@ -457,7 +443,13 @@ with tab_abs:
         # Viscosity check against the reference equation. Independent of
         # the EOS choice: it applies to any phase with a CoolProp name.
         ref_props = reference_fluid_properties(phase, P_final_Pa, T_K)
+        _t_s = [t * 60.0 for t in t_arr]
         result = {
+            "first_dt_s": _t_s[1] - _t_s[0],
+            "last_dt_s": _t_s[-1] - _t_s[-2],
+            "tau_s": diffusion_time_s(
+                k, L_cm / 100.0, mu_cP * 1e-3, phi_frac,
+                eos.get_compressibility(P_out_bar * 1e5, T_K)),
             "mu_warning": viscosity_warning_text(
                 phase["name"], mu_cP, ref_props, P_final_Pa, T_K, k),
             "mu_checked": ref_props is not None,
@@ -546,11 +538,38 @@ with tab_abs:
                 unsafe_allow_html=True)
 
     if result:
+        log_time = st.checkbox(
+            "Logarithmic time axis", value=False, key="op_log_time",
+            help="Shows the start-up transient, which for a gas lasts "
+                 "seconds and for a liquid milliseconds — too short to "
+                 "see on a linear axis of minutes. Pressure-transient "
+                 "software reads transients on log time for the same "
+                 "reason.",
+        )
         fig = build_animated_chart(
             result["t_arr"], result["dp_arr"],
             result["total_time"], result["target_dp"], result["k"],
+            log_time=log_time,
         )
-        components.html(render_chart_html(fig, autoplay=True), height=460)
+        show_chart(fig, height=460, autoplay=True)
+        _n_steps = len(result["t_arr"]) - 1
+        if result["last_dt_s"] > 1.01 * result["first_dt_s"]:
+            st.caption(
+                f"{_n_steps} time steps, growing from "
+                f"{result['first_dt_s']:.3g} s to "
+                f"{result['last_dt_s']:.3g} s. The first step is a tenth "
+                f"of the core's pressure-diffusion time (φ μ c L² / k = "
+                f"{result['tau_s']:.3g} s), so the transient is resolved; "
+                f"the late, nearly steady part is crossed in long steps."
+            )
+        else:
+            st.caption(
+                f"{_n_steps} uniform time steps of "
+                f"{result['first_dt_s']:.3g} s: the core's "
+                f"pressure-diffusion time (φ μ c L² / k = "
+                f"{result['tau_s']:.3g} s) is long next to the simulated "
+                f"time, so uniform steps already resolve the transient."
+            )
     else:
         try:
             t_max_init     = convert(t_val,  t_unit,  TIME_TO_MIN)
@@ -559,7 +578,7 @@ with tab_abs:
             t_max_init     = 60.0
             dp_target_init = 50.0
         fig = build_empty_chart(t_max_init, dp_target_init)
-        components.html(render_chart_html(fig, autoplay=False), height=460)
+        show_chart(fig, height=460, autoplay=False)
 
 
 # ── About Model tab ─────────────────────────────────────────────────────────
@@ -577,7 +596,10 @@ with tab_about:
 
         **Numerical method:**
         - 1D finite-difference discretisation (20 cells)
-        - Implicit time stepping (backward Euler)
+        - Implicit time stepping (backward Euler), 150 adaptive steps:
+          the first is a tenth of the pressure-diffusion time
+          φ μ c L² / k and each later one a fixed factor longer, as in
+          reservoir simulators' adaptive time-step control
         - Sparse linear solver per time step (`scipy.sparse.linalg.spsolve`)
         - Compressibility from pluggable EOS, evaluated at cell mean
           pressure of the previous timestep (lag-of-one linearisation)

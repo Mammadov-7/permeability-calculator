@@ -61,15 +61,16 @@ import math
 import numpy as np
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 
 from utils.phases import phase_picker, io_buttons
 from utils.ui import inject_shared_css, render_header, input_row, dim_row
 from utils.units import (
     LENGTH_TO_CM, POROSITY_TO_FRACTION, PERMEABILITY_TO_MD,
     VOLUME_TO_ML, TIME_TO_MIN, PRESSURE_TO_BAR, DP_TO_MBAR,
-    convert, convert_injection_rate,
+    TEMPERATURE_UNITS,
+    convert, convert_injection_rate, convert_temperature,
 )
+from utils.fluid_check import fluid_check
 from utils.kr_models import KR_MODEL_CHOICES, get_model_class
 from utils.pc_models import (
     PC_MODEL_CHOICES, get_pc_model_class, pc_models_for_process,
@@ -77,11 +78,12 @@ from utils.pc_models import (
 from utils.twophase import kr_curves, pc_curve
 from utils.twophase_solver import run_forward
 from utils.twophase_inverse import fit_kr, OPTIMIZER_CHOICES
+from utils.data_checks import check_uploaded_series
 from utils.plotting import (
     build_kr_chart, build_pc_chart,
     build_dp_time_chart, build_profile_animation,
     build_history_match_chart,
-    render_chart_html,
+    render_chart_html, show_chart,
 )
 
 # ── Page config ─────────────────────────────────────────────────────────────
@@ -195,12 +197,12 @@ with col_pt_sel:
         label_visibility="collapsed",
         on_change=_swap_phase_picker_state,
         help=(
-            "• drainage — the non-wetting phase (e.g. H₂, CO₂, gas) "
-            "invades a core initially saturated with the wetting phase "
-            "(brine). Pc > 0 throughout; use Brooks-Corey or van "
+            "• drainage — the non-wetting phase (e.g. gas, or oil in a "
+            "water-wet rock) invades a core initially saturated with the "
+            "wetting phase. Pc > 0 throughout; use Brooks-Corey or van "
             "Genuchten.\n"
-            "• imbibition — the wetting phase (typically brine) invades "
-            "a core at maximum non-wetting saturation. Pc can go "
+            "• imbibition — the wetting phase (e.g. brine or water) "
+            "invades a core at maximum non-wetting saturation. Pc can go "
             "negative in mixed-wet systems; use Skjaeveland."
         ),
     )
@@ -212,18 +214,19 @@ if process_type == "drainage":
     st.markdown(
         '<div class="info-box">Under <b>drainage</b>, the '
         '<i>injected phase</i> is the <b>non-wetting</b> fluid '
-        '(gas / H₂ / CO₂) and the <i>displaced phase</i> is the '
-        '<b>wetting</b> fluid (brine). Capillary pressure is strictly '
-        'positive; the invading phase must exceed the entry pressure '
-        'to enter each pore throat.</div>',
+        '(e.g. gas, or oil in a water-wet rock) and the <i>displaced '
+        'phase</i> is the <b>wetting</b> fluid (e.g. brine or water). '
+        'Capillary pressure is strictly positive; the invading phase '
+        'must exceed the entry pressure to enter each pore throat.</div>',
         unsafe_allow_html=True,
     )
 else:
     st.markdown(
         '<div class="info-box">Under <b>imbibition</b>, the '
-        '<i>injected phase</i> is the <b>wetting</b> fluid (typically '
-        'brine) and the <i>displaced phase</i> is the <b>non-wetting</b> '
-        'fluid (gas / oil). Capillary pressure can be negative in '
+        '<i>injected phase</i> is the <b>wetting</b> fluid (e.g. brine '
+        'or water) and the <i>displaced phase</i> is the '
+        '<b>non-wetting</b> fluid (e.g. oil or gas). Capillary pressure '
+        'can be negative in '
         'mixed-wet saturation ranges; use the Skjaeveland Pc model to '
         'capture wettability transitions.</div>',
         unsafe_allow_html=True,
@@ -253,11 +256,15 @@ with col_res:
                 unsafe_allow_html=True)
     displaced = phase_picker("disp", default=_DEFAULT_DISP_DRAINAGE)
 
-if injected["type"] == displaced["type"]:
+# Two liquids (oil/water) or a gas and a liquid are both normal
+# relative-permeability pairs. Two gases are not: gases mix in any
+# proportion, so there is no interface and no two-phase flow for kr to
+# describe.
+if injected["type"] == "gas" and displaced["type"] == "gas":
     st.markdown(
-        f'<div class="warn-box">⚠ Unusual fluid pair — both phases are '
-        f'<b>{injected["type"]}</b>. Typical relative-permeability tests '
-        f'use one gas + one liquid.</div>',
+        '<div class="warn-box">⚠ Both phases are gases. Gases are '
+        'miscible, so they do not form two separate phases and kr does '
+        'not apply — check the phase selection.</div>',
         unsafe_allow_html=True,
     )
 
@@ -528,6 +535,54 @@ t_total_val, t_total_u = input_row("Total time", 60.0, TIME_TO_MIN,
 p_back_bar  = convert(p_back_val,  p_back_u,  PRESSURE_TO_BAR)
 t_total_min = convert(t_total_val, t_total_u, TIME_TO_MIN)
 
+# Temperature: used only by the fluid check below. The solver is
+# incompressible with constant properties, so it is not part of the
+# inputs dict and changing it does not mark results as stale.
+c1, c2, c3 = st.columns([1.2, 1.5, 1])
+with c1:
+    st.markdown('<div class="row-label">Temperature</div>',
+                unsafe_allow_html=True)
+with c2:
+    T_val = st.number_input(
+        "Temperature", value=20.0, key="tp_T_val", format="%g",
+        label_visibility="collapsed",
+        help="Used only to check the phases' state and viscosity "
+             "against the reference equation (CoolProp). The simulator "
+             "uses the constant density and viscosity entered above.",
+    )
+with c3:
+    T_unit = st.selectbox("Temperature unit", TEMPERATURE_UNITS,
+                          index=TEMPERATURE_UNITS.index("°C"),
+                          key="tp_T_unit", label_visibility="collapsed")
+
+# ── Fluid state and viscosity check ─────────────────────────────────────────
+# The solver uses each phase's viscosity only through kr / μ, so a wrong
+# viscosity moves the fitted kr endpoint by the same factor. Check both
+# phases against the reference equation at back-pressure and temperature.
+try:
+    _T_K = convert_temperature(T_val, T_unit)
+except ValueError:
+    _T_K = None
+if _T_K is not None and _T_K > 0 and p_back_bar > 0:
+    _fc_rows, _fc_warnings = fluid_check(
+        [("injected", injected), ("displaced", displaced)],
+        p_back_bar * 1e5, _T_K)
+    for _w in _fc_warnings:
+        st.markdown(f'<div class="warn-box">⚠ {_w}</div>',
+                    unsafe_allow_html=True)
+    with st.expander("Fluid state and viscosity at back-pressure",
+                     expanded=False):
+        st.dataframe(_fc_rows, hide_index=True)
+        st.caption(
+            f"Evaluated at {p_back_bar:.2f} bar and "
+            f"{_T_K - 273.15:.2f} °C with the reference equation "
+            f"(CoolProp). The pressure drop across the core is small "
+            f"next to the back-pressure, so this stands for the whole "
+            f"core. Phases marked '(library)' have no reference data. "
+            f"A warning appears when a library viscosity is more than "
+            f"10% off."
+        )
+
 # ── Numerical ───────────────────────────────────────────────────────────────
 st.markdown('<div class="section-label">▌ NUMERICAL</div>',
             unsafe_allow_html=True)
@@ -648,13 +703,13 @@ with tab_fwd:
         fig_kr  = build_kr_chart(
             kr_data, inj_name=injected["name"], disp_name=displaced["name"],
         )
-        components.html(render_chart_html(fig_kr),
-                        height=410, scrolling=False)
+        show_chart(render_chart_html(fig_kr),
+                   height=410)
         if pc_enabled:
             pc_data = pc_curve(st.session_state["tp_inputs"])
             fig_pc  = build_pc_chart(pc_data, s_inj_r, s_disp_r)
-            components.html(render_chart_html(fig_pc),
-                            height=410, scrolling=False)
+            show_chart(render_chart_html(fig_pc),
+                       height=410)
 
     st.markdown('<div class="section-label">▌ RUN FORWARD</div>',
                 unsafe_allow_html=True)
@@ -725,14 +780,14 @@ with tab_fwd:
                  "Inverse tab to demonstrate the back-fitting workflow.",
             disabled=is_stale,
         )
-        components.html(
+        show_chart(
             render_chart_html(build_dp_time_chart(results), autoplay=True),
-            height=450, scrolling=False,
+            height=450,
         )
-        components.html(
+        show_chart(
             render_chart_html(build_profile_animation(results),
                               autoplay=False),
-            height=480, scrolling=False,
+            height=480,
         )
     elif ready_to_run:
         st.caption("Click 'Run Forward Simulation' to generate ΔP "
@@ -804,15 +859,13 @@ with tab_inv:
                 f'</div>',
                 unsafe_allow_html=True,
             )
-            if measured_t[-1] > t_total_min:
-                st.markdown(
-                    f'<div class="warn-box">⚠ Measured t_max '
-                    f'(<b>{measured_t[-1]:.2f} min</b>) exceeds the '
-                    f'OPERATING ▸ Total time '
-                    f'(<b>{t_total_min:.2f} min</b>). Increase '
-                    f'<i>Total time</i> above to cover your data.</div>',
-                    unsafe_allow_html=True,
-                )
+            # Unit sanity: pressure magnitude against a Darcy estimate,
+            # end time against Total time (utils/data_checks.py).
+            for _w in check_uploaded_series(
+                    measured_t, measured_dp, st.session_state["tp_inputs"],
+                    t_unit, dp_unit):
+                st.markdown(f'<div class="warn-box">⚠ {_w}</div>',
+                            unsafe_allow_html=True)
 
     st.markdown('<div class="section-label">▌ FIT OPTIONS</div>',
                 unsafe_allow_html=True)
@@ -1032,11 +1085,11 @@ with tab_inv:
             unsafe_allow_html=True,
         )
 
-        components.html(
+        show_chart(
             render_chart_html(
                 build_history_match_chart(mt, md, fit["results"])
             ),
-            height=460, scrolling=False,
+            height=460,
         )
 
         # Rebuild fitted-kr curves by injecting fitted params into the
@@ -1044,12 +1097,12 @@ with tab_inv:
         fitted_inputs = copy.deepcopy(st.session_state["tp_inputs"])
         fitted_inputs["kr"]["params"] = dict(fp)
         kr_fit = kr_curves(fitted_inputs)
-        components.html(
+        show_chart(
             render_chart_html(build_kr_chart(
                 kr_fit, inj_name=injected["name"],
                 disp_name=displaced["name"],
             )),
-            height=410, scrolling=False,
+            height=410,
         )
 
         out_df = pd.DataFrame({

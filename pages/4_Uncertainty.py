@@ -18,16 +18,16 @@ defensible width than a flat percentage.
 
 import copy
 import math
+import time
 
 import numpy as np
 import streamlit as st
-import streamlit.components.v1 as components
 
 from utils.ui import inject_shared_css, render_header
 from utils.kr_models import get_model_class, KR_MODEL_CHOICES
 from utils.pc_models import pc_models_for_process
 from utils.phases import get_all_phases
-from utils.plotting import render_chart_html
+from utils.plotting import render_chart_html, show_chart
 from utils.uncertainty import (
     prepare_inputs, default_priors, priors_from_runs, screen_runs_by_fit,
     sample_priors, run_monte_carlo, percentile_band, summary_table,
@@ -366,6 +366,8 @@ if run_clicked:
     status = st.empty()
     bar = st.progress(0.0)
 
+    detail = st.empty()
+
     if use_posterior:
         samples = posterior_draws(post_res, int(n_samples), seed=int(seed))
         priors = {"source": "posterior (Step 3.3)"}
@@ -392,19 +394,41 @@ if run_clicked:
         st.warning(f"Base-case run failed ({e}) — reference lines "
                    f"will be omitted.")
 
+    _t0 = time.perf_counter()
+
     def _on_sample(i, n):
-        if i == 1 or i % max(1, n // 40) == 0:
+        # Throttled to ~40 updates so a long run does not flood the
+        # browser connection (same rule as the Comparison page).
+        if not (i == 1 or i % max(1, n // 40) == 0 or i == n):
+            return
+        try:
             bar.progress(min(i / n, 1.0))
             status.info(f"Sample {i}/{n}")
+            elapsed = time.perf_counter() - _t0
+            left = elapsed / i * (n - i)
+            em, es = divmod(int(elapsed), 60)
+            lm, ls = divmod(int(left), 60)
+            detail.markdown(
+                f'<div class="metric-card">'
+                f'forward run <code>{i}</code> of <code>{n}</code> · '
+                f'elapsed <code>{em}m {es:02d}s</code> · '
+                f'about <code>{lm}m {ls:02d}s</code> left<br>'
+                f'<span style="color:#6B7785">If the count stops '
+                f'climbing, the run has stalled.</span></div>',
+                unsafe_allow_html=True,
+            )
+        except Exception:
+            pass    # a display hiccup must never abort the run
 
     try:
-        mc = run_monte_carlo(inp, samples, on_sample=_on_sample)
+        with st.spinner(f"Running {len(samples)} forward simulations…"):
+            mc = run_monte_carlo(inp, samples, on_sample=_on_sample)
     except Exception as e:
-        bar.empty(); status.empty()
+        bar.empty(); status.empty(); detail.empty()
         st.error(f"Monte Carlo failed: {e}")
         st.stop()
 
-    bar.empty(); status.empty()
+    bar.empty(); status.empty(); detail.empty()
 
     if mc["dp"].size == 0:
         st.error("Every sample failed. Widen or correct the priors.")
@@ -446,13 +470,13 @@ if mc:
     st.markdown('<div class="section-label">▌ SUMMARY</div>',
                 unsafe_allow_html=True)
     summary = summary_table(mc)
-    st.dataframe(summary, use_container_width=True, hide_index=True)
+    st.dataframe(summary, hide_index=True)
 
     # dP envelope
     med, lo, hi = percentile_band(mc["dp"])
-    components.html(
+    show_chart(
         render_chart_html(build_dp_envelope(mc["t_grid"], med, lo, hi)),
-        height=460, scrolling=False)
+        height=460)
 
     # Saturation profile envelope at a chosen time
     st.markdown('<div class="section-label">▌ SATURATION PROFILE</div>',
@@ -466,32 +490,32 @@ if mc:
              "actual time in minutes.",
     )
     pmed, plo, phi = percentile_band(mc["profiles"][:, idx, :])
-    components.html(
+    show_chart(
         render_chart_html(build_profile_envelope(
             mc["x_cm"], pmed, plo, phi, float(t_grid[idx]))),
-        height=450, scrolling=False)
+        height=450)
 
     # Histograms
     st.markdown('<div class="section-label">▌ DISTRIBUTIONS</div>',
                 unsafe_allow_html=True)
     h1, h2 = st.columns(2)
     with h1:
-        components.html(
+        show_chart(
             render_chart_html(build_histogram(
                 mc["bt_time"], "Breakthrough time",
                 "Breakthrough time [min]", unit="min",
                 reference=(base_mc or {}).get("bt_time"),
                 reference_label="base case")),
-            height=400, scrolling=False)
+            height=400)
     with h2:
-        components.html(
+        show_chart(
             render_chart_html(build_histogram(
                 mc["rf_final"] * 100.0, "Recovery factor",
                 "Recovery [% OOIP]", unit="% OOIP",
                 color="#FB923C",
                 reference=(base_mc or {}).get("rf"),
                 reference_label="base case")),
-            height=400, scrolling=False)
+            height=400)
 
     st.caption("Recovery factor is the fraction of the displaced phase "
                "initially in the core that has been produced (% OOIP), "
@@ -503,8 +527,7 @@ if mc:
     st.markdown('<div class="section-label">▌ SAMPLES</div>',
                 unsafe_allow_html=True)
     samples_df = samples_table(mc)
-    st.dataframe(samples_df.head(50), use_container_width=True,
-                 hide_index=True)
+    st.dataframe(samples_df.head(50), hide_index=True)
     if len(samples_df) > 50:
         st.caption(f"Showing the first 50 of {len(samples_df)} samples; "
                    f"the download has all of them.")

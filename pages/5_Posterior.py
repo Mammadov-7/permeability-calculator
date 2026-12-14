@@ -19,10 +19,9 @@ import time
 import numpy as np
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 
 from utils.ui import inject_shared_css, render_header
-from utils.plotting import render_chart_html
+from utils.plotting import render_chart_html, show_chart
 from utils.posterior import (
     problem_from_comparison, run_chain, chain_arrays, diagnose,
     flat_samples, summary_rows, correlation_matrix, estimate_minutes,
@@ -243,9 +242,22 @@ if res:
                 unsafe_allow_html=True)
     spt = diag["steps_per_tau"]
     acc = diag["accept_mean"]
-    acc_note = ("healthy" if 0.2 <= acc <= 0.5 else
-                "low — walkers rarely move" if acc < 0.2 else
-                "high — steps may be too small")
+    # emcee's published rule of thumb (Foreman-Mackey et al. 2013,
+    # after Gelman, Roberts & Gilks 1996) is 0.2-0.5. The stretch move
+    # has no step size to tune, so a value somewhat above 0.5 is not a
+    # fault in itself; the autocorrelation time is what decides whether
+    # the chain is long enough. Only a value near either extreme is a
+    # real warning sign.
+    if 0.2 <= acc <= 0.5:
+        acc_note = "within emcee's suggested 0.2–0.5"
+    elif 0.5 < acc <= 0.7:
+        acc_note = ("a little above emcee's suggested 0.2–0.5 — normal "
+                    "for this sampler; τ decides convergence")
+    elif acc < 0.2:
+        acc_note = "low — walkers rarely move; τ will be long"
+    else:
+        acc_note = ("very high — nearly every step is accepted, so "
+                    "the data barely constrains some direction")
     if diag["converged"]:
         verdict = (f'<span style="color:#16A34A"><b>Converged</b></span> — '
                    f'chain is {spt:.0f} autocorrelation times long '
@@ -307,10 +319,10 @@ if res:
                "parameter lies in this range with 90% probability.")
 
     truth = prob.truth_params
-    components.html(render_chart_html(build_corner(
+    show_chart(render_chart_html(build_corner(
         samples, names,
         truth={n: truth[n] for n in names if truth and n in truth})),
-        height=max(560, 190 * len(names)) + 40, scrolling=False)
+        height=max(560, 190 * len(names)) + 40)
 
     st.markdown('<div class="section-label">▌ CORRELATIONS</div>',
                 unsafe_allow_html=True)
@@ -321,9 +333,9 @@ if res:
 
     with st.expander("Walker paths (visual convergence check)",
                      expanded=False):
-        components.html(render_chart_html(build_traces(
+        show_chart(render_chart_html(build_traces(
             prob.to_display(arrays["chain"]), names, diag["burn"])),
-            height=max(460, 150 * len(names)) + 40, scrolling=False)
+            height=max(460, 150 * len(names)) + 40)
 
     flat_df = pd.DataFrame(samples, columns=names)
     st.download_button(

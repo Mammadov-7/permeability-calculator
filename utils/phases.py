@@ -7,7 +7,9 @@ Phase library and phase-picker UI for CoreFlood Lab.
 - phase_picker() — reusable widget for picking one phase
 
 Each returned phase dict includes: name, type, density_kg_m3, viscosity_cP,
-eos_model, compressibility_1_per_Pa (may be None for gases).
+eos_model, compressibility_1_per_Pa (may be None for gases), and the fluid
+data real-gas EOS models and the viscosity check need: molar_mass_g_mol,
+Tc_K, Pc_Pa, omega, gerg_component, coolprop_name (each may be None).
 """
 
 import json
@@ -15,8 +17,16 @@ from pathlib import Path
 
 import streamlit as st
 
+from utils.eos import GERG_COMPONENTS, coolprop_constants, coolprop_fluids
 from utils.units import DENSITY_TO_KGM3, VISCOSITY_TO_CP, convert
 from utils.ui import input_row
+
+
+# Fluid-data fields a phase can carry beyond density and viscosity. They
+# unlock Peng-Robinson (Tc, Pc, omega, M), GERG-2008 (gerg_component) and
+# the reference EOS plus the viscosity check (coolprop_name).
+FLUID_DATA_KEYS = ("molar_mass_g_mol", "Tc_K", "Pc_Pa", "omega",
+                   "gerg_component", "coolprop_name")
 
 
 # ── Data access ─────────────────────────────────────────────────────────────
@@ -40,8 +50,8 @@ def get_all_phases():
 
 def add_custom_phase(name, type_, density_kg_m3, viscosity_cP,
                      eos_model="incompressible",
-                     compressibility_1_per_Pa=None):
-    _session_customs()[name] = {
+                     compressibility_1_per_Pa=None, fluid_data=None):
+    entry = {
         "type": type_,
         "density_kg_m3": float(density_kg_m3),
         "viscosity_cP": float(viscosity_cP),
@@ -52,6 +62,9 @@ def add_custom_phase(name, type_, density_kg_m3, viscosity_cP,
         ),
         "_custom": True,
     }
+    for k in FLUID_DATA_KEYS:
+        entry[k] = (fluid_data or {}).get(k)
+    _session_customs()[name] = entry
 
 
 # ── Main reusable widget ────────────────────────────────────────────────────
@@ -113,6 +126,80 @@ def phase_picker(key_prefix, default=None):
     }
 
 
+# Options at the top of the fluid-data dropdown; CoolProp names follow.
+_FD_NONE = "None (constant properties only)"
+_FD_MANUAL = "Not in the list — enter by hand"
+
+
+def _fluid_data_inputs(key_prefix):
+    """
+    Collect the fluid data for a custom phase, the way process
+    simulators do: pick the component from a database (CoolProp's 136
+    pure fluids) and the constants are filled in; type them by hand only
+    for a fluid the database lacks. Returns (fluid_data dict, looked-up
+    CoolProp name or None).
+    """
+    options = [_FD_NONE, _FD_MANUAL] + coolprop_fluids()
+    choice = st.selectbox(
+        "Fluid data (for real-gas EOS and the viscosity check)", options,
+        index=0, key=f"{key_prefix}_custom_fd",
+        help="Pick the fluid from CoolProp's list and its critical "
+             "constants are filled in, which makes Peng-Robinson, the "
+             "reference EOS (CoolProp) and the viscosity check available; "
+             "GERG-2008 too when the fluid is one of its 21 components. "
+             "Choose 'enter by hand' for a fluid not in the list.",
+    )
+    data = {k: None for k in FLUID_DATA_KEYS}
+
+    if choice == _FD_NONE:
+        return data, None
+
+    if choice == _FD_MANUAL:
+        c1, c2 = st.columns(2)
+        with c1:
+            tc = st.number_input("Critical temperature Tc [K]", value=0.0,
+                                 min_value=0.0, format="%.3f",
+                                 key=f"{key_prefix}_custom_tc")
+            pc_bar = st.number_input("Critical pressure Pc [bar]",
+                                     value=0.0, min_value=0.0,
+                                     format="%.4f",
+                                     key=f"{key_prefix}_custom_pc")
+        with c2:
+            om = st.number_input("Acentric factor ω [-]", value=0.0,
+                                 format="%.4f",
+                                 key=f"{key_prefix}_custom_omega")
+            mm = st.number_input("Molar mass [g/mol]", value=0.0,
+                                 min_value=0.0, format="%.4f",
+                                 key=f"{key_prefix}_custom_mm")
+        gerg = st.selectbox(
+            "GERG-2008 component (optional)",
+            ["none"] + list(GERG_COMPONENTS), index=0,
+            key=f"{key_prefix}_custom_gerg",
+        )
+        if tc > 0 and pc_bar > 0:
+            data.update({"Tc_K": tc, "Pc_Pa": pc_bar * 1e5, "omega": om})
+        else:
+            st.caption("Enter Tc and Pc (both > 0) to make Peng-Robinson "
+                       "available.")
+        data["molar_mass_g_mol"] = mm if mm > 0 else None
+        data["gerg_component"] = None if gerg == "none" else gerg
+        return data, None
+
+    looked_up = coolprop_constants(choice)
+    if looked_up is None:
+        st.warning(f"CoolProp could not return constants for {choice}.")
+        return data, None
+    data.update(looked_up)
+    st.caption(
+        f"From CoolProp: Tc = {looked_up['Tc_K']:.2f} K, "
+        f"Pc = {looked_up['Pc_Pa'] / 1e5:.3f} bar, "
+        f"ω = {looked_up['omega']:.4f}, "
+        f"M = {looked_up['molar_mass_g_mol']:.3f} g/mol · GERG-2008: "
+        + (looked_up["gerg_component"] or "not a GERG component")
+    )
+    return data, choice
+
+
 def _custom_phase_form(key_prefix):
     name = st.text_input(
         "Phase name", value="", placeholder="e.g. Argon",
@@ -132,6 +219,10 @@ def _custom_phase_form(key_prefix):
     )
     rho_kgm3 = convert(rho, rho_u, DENSITY_TO_KGM3)
     mu_cP    = convert(mu,  mu_u,  VISCOSITY_TO_CP)
+
+    fluid_data, looked_up_name = _fluid_data_inputs(key_prefix)
+    # An empty name takes the looked-up fluid's name.
+    final_name = name.strip() or looked_up_name or "Custom"
 
     # Default EOS choice based on type; can override for exotic cases.
     eos_default = "ideal_gas" if type_ == "gas" else "incompressible"
@@ -155,25 +246,22 @@ def _custom_phase_form(key_prefix):
         "Save this phase for this session",
         key=f"{key_prefix}_save",
     )
-    if save and name.strip():
-        add_custom_phase(name.strip(), type_, rho_kgm3, mu_cP,
+    if save and final_name != "Custom":
+        add_custom_phase(final_name, type_, rho_kgm3, mu_cP,
                          eos_model=eos_model,
-                         compressibility_1_per_Pa=c_val)
+                         compressibility_1_per_Pa=c_val,
+                         fluid_data=fluid_data)
 
-    return {
-        "name": name.strip() or "Custom",
+    out = {
+        "name": final_name,
         "type": type_,
         "density_kg_m3": rho_kgm3,
         "viscosity_cP": mu_cP,
         "eos_model": eos_model,
         "compressibility_1_per_Pa": c_val,
-        "molar_mass_g_mol": None,
-        "Tc_K": None,
-        "Pc_Pa": None,
-        "omega": None,
-        "gerg_component": None,
-        "coolprop_name": None,
     }
+    out.update(fluid_data)
+    return out
 
 
 # ── Download / upload custom library ────────────────────────────────────────
@@ -204,6 +292,7 @@ def io_buttons():
                         eos_model=d.get("eos_model", "incompressible"),
                         compressibility_1_per_Pa=d.get(
                             "compressibility_1_per_Pa"),
+                        fluid_data={k: d.get(k) for k in FLUID_DATA_KEYS},
                     )
                 st.success(f"Loaded {len(loaded)} custom phase(s).")
             except Exception as e:

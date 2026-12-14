@@ -10,7 +10,14 @@ solver (utils.fdm.build_tridiagonal_1d_diffusion).
 
 Compressibility is provided by a pluggable EOS (utils.eos):
     - IncompressibleEOS  → constant c that the caller supplies
-    - IdealGasEOS        → c = 1/P computed from local cell pressure
+    - IdealGasEOS, Peng-Robinson, GERG-2008, CoolProp → c from pressure
+
+Time stepping is adaptive, the way reservoir simulators do it (PFLOTRAN,
+MODFLOW, Eclipse's TUNING): the first step is a tenth of the core's
+pressure-diffusion time and each later step is a fixed factor larger,
+so the early transient is resolved and the late, nearly steady part is
+crossed in a few long steps. Backward Euler is unconditionally stable,
+so the long steps cost no accuracy at steady state.
 
 Objective function is squared error (SSE) between simulated and target
 steady-state ΔP. This matches TwoPhase's objective and enables future
@@ -27,6 +34,53 @@ from utils.fdm import build_tridiagonal_1d_diffusion
 # ── Physical / numerical constants ──────────────────────────────────────────
 N_CELLS  = 20                # spatial cells
 MD_TO_M2 = 9.869233e-16      # 1 mD in m²
+N_STEPS  = 150               # time steps per run (adaptive schedule)
+FIRST_STEP_FRACTION = 0.1    # first step as a fraction of the diffusion time
+
+
+def diffusion_time_s(k_mD, L_m, mu_Pa_s, phi, c_Pa):
+    """
+    Characteristic pressure-diffusion time of the core,
+    tau = phi * mu * c * L^2 / k  [s].
+
+    A pressure disturbance crosses the core in roughly this time, so the
+    transient is over after a few tau. Gas at lab pressure: seconds.
+    Liquid: milliseconds.
+    """
+    k_m2 = max(k_mD, 1e-12) * MD_TO_M2
+    return phi * mu_Pa_s * max(c_Pa, 0.0) * L_m * L_m / k_m2
+
+
+def time_steps_s(total_s, tau_s, n_steps=N_STEPS,
+                 first_fraction=FIRST_STEP_FRACTION):
+    """
+    Geometrically growing step sizes [s] that start at first_fraction *
+    tau and add up to exactly total_s in n_steps steps.
+
+    When even uniform steps would be shorter than that first step (a
+    slow transient, or a short simulated time), the steps are uniform.
+    """
+    total_s = float(total_s)
+    n = int(n_steps)
+    uniform = total_s / n
+    dt0 = first_fraction * tau_s
+    if not (dt0 > 0.0) or dt0 >= uniform:
+        return np.full(n, uniform)
+
+    def _sum(r):                     # sum of dt0 * r**i, i = 0..n-1
+        return dt0 * (r ** n - 1.0) / (r - 1.0)
+
+    lo, hi = 1.0 + 1e-12, 2.0
+    while _sum(hi) < total_s:        # widen until the bracket holds
+        hi *= 2.0
+    for _ in range(200):             # bisection on the growth factor
+        mid = 0.5 * (lo + hi)
+        if _sum(mid) < total_s:
+            lo = mid
+        else:
+            hi = mid
+    dts = dt0 * hi ** np.arange(n)
+    return dts * (total_s / dts.sum())     # remove the last rounding
 
 
 def _cell_mean_pressure(P):
@@ -34,12 +88,17 @@ def _cell_mean_pressure(P):
     return float(np.mean(P))
 
 
-def _run_pressure_history(k_mD, N, dx, A, mu, phi, V_b, dt,
-                          P_out, q_inj, n_steps, dt_mins,
+def _run_pressure_history(k_mD, N, dx, A, mu, phi, V_b,
+                          P_out, q_inj, total_s, dt_fixed_s,
                           eos, T_K):
     """
-    Solve the 1D compressible-flow system for `n_steps` implicit time
-    steps at permeability `k_mD` (in mD).
+    Solve the 1D compressible-flow system from t = 0 to total_s at
+    permeability `k_mD` (in mD).
+
+    Step sizes: uniform dt_fixed_s if given, otherwise the adaptive
+    schedule from time_steps_s(), built for this k from the diffusion
+    time at the back-pressure (where a gas is most compressible, so the
+    transient is longest).
 
     Compressibility is queried from `eos` once per timestep at the
     mean cell pressure of the previous step. This is a lag-of-one
@@ -52,12 +111,21 @@ def _run_pressure_history(k_mD, N, dx, A, mu, phi, V_b, dt,
     T     = (k_m2 * A) / (mu * dx)
     T_out = (k_m2 * A) / (mu * (dx / 2.0))
 
+    if dt_fixed_s:
+        n_fixed = max(1, int(round(total_s / dt_fixed_s)))
+        dts = np.full(n_fixed, dt_fixed_s)
+    else:
+        tau = diffusion_time_s(k_mD, N * dx, mu, phi,
+                               eos.get_compressibility(P_out, T_K))
+        dts = time_steps_s(total_s, tau)
+
     P = np.ones(N) * P_out
     p_out_mbar = P_out / 100.0
     t_list  = []
     dp_list = []
+    t_s = 0.0
 
-    for step in range(n_steps):
+    for dt in dts:
         # Compressibility from EOS at the previous step's mean pressure.
         c_Pa  = eos.get_compressibility(_cell_mean_pressure(P), T_K)
         C     = (V_b * phi * c_Pa) / dt
@@ -68,7 +136,8 @@ def _run_pressure_history(k_mD, N, dx, A, mu, phi, V_b, dt,
         B[-1] += T_out * P_out
         P = spsolve(A_mat, B)
 
-        t_list.append((step + 1) * dt_mins)
+        t_s += dt
+        t_list.append(t_s / 60.0)
         dp_list.append(P[0] / 100.0 - p_out_mbar)
 
     return t_list, dp_list
@@ -76,7 +145,7 @@ def _run_pressure_history(k_mD, N, dx, A, mu, phi, V_b, dt,
 
 def match_permeability(L_cm, A_cm2, phi, mu_cP, eos, T_K,
                        q_ml_min, P_out_bar,
-                       total_time_mins, dt_mins, target_dp_mbar):
+                       total_time_mins, target_dp_mbar, dt_mins=None):
     """
     Run history matching to find the permeability k (in mD) that produces
     a steady-state pressure drop matching `target_dp_mbar`.
@@ -91,8 +160,11 @@ def match_permeability(L_cm, A_cm2, phi, mu_cP, eos, T_K,
         Temperature in Kelvin (used by EOS models that need it; ignored
         by IncompressibleEOS and IdealGasEOS but reserved for later PR).
     q_ml_min, P_out_bar : boundary conditions
-    total_time_mins, dt_mins : time discretisation
+    total_time_mins : simulated time; the match uses dP at this time
     target_dp_mbar : matching target
+    dt_mins : float or None
+        None (default): adaptive steps, see time_steps_s(). A number
+        gives uniform steps of that size, as before December 2026.
 
     Returns
     -------
@@ -109,9 +181,9 @@ def match_permeability(L_cm, A_cm2, phi, mu_cP, eos, T_K,
     P_out  = P_out_bar * 1e5                  # Pa
 
     # ── Time / grid setup ──────────────────────────────────────────────────
-    n_steps = int(total_time_mins / dt_mins)
-    dt      = dt_mins * 60.0
-    dx      = L / N_CELLS
+    total_s    = total_time_mins * 60.0
+    dt_fixed_s = dt_mins * 60.0 if dt_mins else None
+    dx         = L / N_CELLS
     V_b     = A * dx
 
     iteration_counter = [0]
@@ -121,8 +193,8 @@ def match_permeability(L_cm, A_cm2, phi, mu_cP, eos, T_K,
         if k_guess <= 0:
             return 1e12
         _, dp_list = _run_pressure_history(
-            k_guess, N_CELLS, dx, A, mu, phi, V_b, dt,
-            P_out, q_inj, n_steps, dt_mins, eos, T_K,
+            k_guess, N_CELLS, dx, A, mu, phi, V_b,
+            P_out, q_inj, total_s, dt_fixed_s, eos, T_K,
         )
         # Squared error (matches TwoPhase objective, ready for gradient methods).
         residual = dp_list[-1] - target_dp_mbar
@@ -145,8 +217,8 @@ def match_permeability(L_cm, A_cm2, phi, mu_cP, eos, T_K,
 
     # ── Final run at the optimised k, for plotting ─────────────────────────
     time_results, dp_results = _run_pressure_history(
-        optimised_k, N_CELLS, dx, A, mu, phi, V_b, dt,
-        P_out, q_inj, n_steps, dt_mins, eos, T_K,
+        optimised_k, N_CELLS, dx, A, mu, phi, V_b,
+        P_out, q_inj, total_s, dt_fixed_s, eos, T_K,
     )
     time_plot    = [0.0] + list(time_results)
     delta_p_plot = [0.0] + list(dp_results)

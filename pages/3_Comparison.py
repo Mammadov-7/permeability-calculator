@@ -19,15 +19,15 @@ import copy
 import numpy as np
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 import math
 
 from utils.ui import inject_shared_css, render_header
 from utils.kr_models import get_model_class, KR_MODEL_CHOICES
 from utils.pc_models import pc_models_for_process
 from utils.phases import get_all_phases
-from utils.plotting import render_chart_html
+from utils.plotting import render_chart_html, show_chart
 from utils.units import TIME_TO_MIN, DP_TO_MBAR
+from utils.data_checks import check_uploaded_series
 from utils.twophase_inverse import OPTIMIZER_CHOICES
 from utils.comparison import (
     prepare_inputs, generate_synthetic_data, wrap_uploaded_data,
@@ -227,6 +227,10 @@ else:
                 f'<code>{np.max(measured_dp):.2f} mbar</code></div>',
                 unsafe_allow_html=True,
             )
+            for _w in check_uploaded_series(measured_t, measured_dp,
+                                            tp_inputs, t_unit, dp_unit):
+                st.markdown(f'<div class="warn-box">⚠ {_w}</div>',
+                            unsafe_allow_html=True)
         except Exception as e:
             st.error(f"Failed to parse selected columns: {e}")
             measured_t = measured_dp = None
@@ -412,31 +416,31 @@ if runs:
             unsafe_allow_html=True,
         )
 
-    components.html(render_chart_html(build_history_overlay(data, runs)),
-                    height=460, scrolling=False)
-    components.html(
+    show_chart(render_chart_html(build_history_overlay(data, runs)),
+               height=460)
+    show_chart(
         render_chart_html(build_kr_overlay(
             runs, truth_kr,
             inj_name=tp_inputs["injected"]["name"],
             disp_name=tp_inputs["displaced"]["name"])),
-        height=480, scrolling=False)
-    components.html(
+        height=480)
+    show_chart(
         render_chart_html(build_parameter_chart(
             runs, free_now, model_cls, truth_params=truth_now)),
-        height=450, scrolling=False)
+        height=450)
 
     st.markdown('<div class="section-label">▌ RUNS</div>',
                 unsafe_allow_html=True)
     table = results_table(runs, param_names, mask,
                           truth_params=truth_now)
-    st.dataframe(table, use_container_width=True, hide_index=True)
+    st.dataframe(table, hide_index=True)
 
     st.markdown('<div class="section-label">▌ DISAGREEMENT</div>',
                 unsafe_allow_html=True)
     st.dataframe(
         disagreement_table(runs, param_names, mask,
                            truth_params=truth_now),
-        use_container_width=True, hide_index=True,
+        hide_index=True,
     )
 
     st.download_button(

@@ -670,6 +670,63 @@ def has_coolprop(phase):
     return bool(phase.get("coolprop_name")) and coolprop_available()
 
 
+# ── Component database lookup (custom phases) ──────────────────────────────
+# Process simulators (HYSYS, Aspen) take Tc, Pc, omega and molar mass from
+# their component database and ask the user to type them only for
+# "hypothetical" components outside it. CoolProp's fluid list plays that
+# database role here. The GERG-2008 names of the 21 GERG components are
+# mapped from their CoolProp names so a looked-up fluid also gets GERG
+# when it is one of them.
+COOLPROP_TO_GERG = {
+    "Methane": "methane", "Nitrogen": "nitrogen",
+    "CarbonDioxide": "carbon_dioxide", "Ethane": "ethane",
+    "n-Propane": "propane", "IsoButane": "isobutane",
+    "n-Butane": "n_butane", "Isopentane": "isopentane",
+    "n-Pentane": "n_pentane", "n-Hexane": "hexane",
+    "n-Heptane": "heptane", "n-Octane": "octane", "n-Nonane": "nonane",
+    "n-Decane": "decane", "Hydrogen": "hydrogen", "Oxygen": "oxygen",
+    "CarbonMonoxide": "carbon_monoxide", "Water": "water",
+    "HydrogenSulfide": "hydrogen_sulfide", "Helium": "helium",
+    "Argon": "argon",
+}
+
+
+def coolprop_fluids():
+    """CoolProp's pure-fluid names, sorted case-insensitively; [] when
+    CoolProp is not installed."""
+    CP = _import_coolprop()
+    if CP is None:
+        return []
+    names = CP.get_global_param_string("FluidsList").split(",")
+    return sorted((n for n in names if n), key=str.lower)
+
+
+def coolprop_constants(name):
+    """
+    Critical constants of one CoolProp fluid in the units phases.json
+    uses, plus the matching GERG-2008 component name (or None).
+    Returns None if CoolProp is missing or does not know the fluid.
+
+    Keys: Tc_K, Pc_Pa, omega, molar_mass_g_mol, coolprop_name,
+    gerg_component
+    """
+    CP = _import_coolprop()
+    if CP is None or not name:
+        return None
+    try:
+        return {
+            "Tc_K": float(CP.PropsSI("Tcrit", name)),
+            "Pc_Pa": float(CP.PropsSI("pcrit", name)),
+            "omega": float(CP.PropsSI("acentric", name)),
+            "molar_mass_g_mol": float(CP.PropsSI("molar_mass", name))
+                                * 1000.0,
+            "coolprop_name": name,
+            "gerg_component": COOLPROP_TO_GERG.get(name),
+        }
+    except ValueError:
+        return None
+
+
 def available_eos_models(phase):
     """
     The EOS models a phase can use, in dropdown order. Liquids get only

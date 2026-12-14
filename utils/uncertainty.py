@@ -401,14 +401,16 @@ def summary_table(mc, lo_pct=5.0, hi_pct=95.0):
     That width column is the point of the whole step — a narrow dP band
     beside a wide recovery band says the fitted parameters reproduce the
     experiment but do not predict it.
+
+    Breakthrough PVI is not listed: at constant rate it is breakthrough
+    time × q / PV exactly, so its row repeated the time row's width. It
+    stays in the per-sample CSV (samples_table).
     """
     rows = []
     if mc["dp"].size:
         rows.append(_interval_row("Final dP", mc["dp"][:, -1], "mbar",
                                   lo_pct, hi_pct))
     rows.append(_interval_row("Breakthrough time", mc["bt_time"], "min",
-                              lo_pct, hi_pct))
-    rows.append(_interval_row("Breakthrough PVI", mc["bt_pvi"], "-",
                               lo_pct, hi_pct))
     rows.append(_interval_row("Recovery factor", mc["rf_final"] * 100.0,
                               "% OOIP", lo_pct, hi_pct))

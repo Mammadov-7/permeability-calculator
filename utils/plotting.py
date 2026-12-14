@@ -12,20 +12,24 @@ Functions
 ---------
 build_kr_chart              : static kr_inj / kr_disp vs S_inj.
 build_pc_chart              : static Pc(S_inj); log y-scale for drainage
-                              (BC / vG, strictly positive), linear
-                              y-scale for imbibition (Skjaeveland, can
-                              cross zero into negatives -- the log
-                              scale would silently hide the very
-                              physics Skjaeveland exists to represent).
+                              unless some value is negative, otherwise
+                              linear (Skjaeveland can cross zero into
+                              negatives -- a log scale would silently
+                              hide the very physics it represents).
 build_dp_time_chart         : animated dP vs time.
 build_profile_animation     : animated S_inj(x), with slider.
 build_history_match_chart   : measured dP (markers) + simulated dP (line).
 render_chart_html           : Plotly figure -> HTML string (+ autoplay).
+show_chart                  : put a figure on the page in an iframe; the
+                              one place that knows which Streamlit call
+                              does that (st.iframe from 1.56, the
+                              components module before it).
 """
 
 import numpy as np
 import plotly.graph_objects as go
 import plotly.io as pio
+import streamlit as st
 
 
 # -- Style constants --------------------------------------------------------
@@ -130,19 +134,19 @@ def build_pc_chart(pc_data, S_inj_r, S_disp_r):
     """
     Plot Pc(S_inj).
 
-    Y-axis scale is chosen based on process_type in the pc_data dict:
+    Y-axis scale:
 
-        drainage   -- Pc is strictly positive for Brooks-Corey and van
-                      Genuchten, spans many orders of magnitude near
-                      the residual saturation. Log scale reads best.
+        log    -- drainage with no negative value. Brooks-
+                  Corey and van Genuchten Pc span several orders of
+                  magnitude near the residual saturation, which a log
+                  scale reads best.
 
-        imbibition -- Skjaeveland Pc can cross zero into negative
-                      values in mixed-wet saturation ranges. A log
-                      scale would silently drop the negative half of
-                      the curve and hide the entire wettability
-                      transition that Skjaeveland exists to model.
-                      Linear scale, with a dotted zero line, keeps
-                      the sign visible.
+        linear -- everything else: imbibition, and any drainage curve
+                  that goes negative (Skjaeveland under drainage
+                  can). A log scale would silently drop the
+                  non-positive part and hide the wettability
+                  transition Skjaeveland exists to model. A dotted
+                  zero line keeps the sign visible.
 
     The x-axis is always S_inj -- the injected-phase saturation, which
     equals S_w under imbibition (injected = wetting) and 1 - S_w under
@@ -165,13 +169,21 @@ def build_pc_chart(pc_data, S_inj_r, S_disp_r):
     ])
 
     model_name = pc_data.get("model_name", "Brooks-Corey")
-
+    finite = Pm[np.isfinite(Pm)]
+    positive = finite[finite > 0.0]
+    # Log scale needs no negative values. Zeros are allowed (van
+    # Genuchten has Pc = 0 at the fully wetting end, with no entry
+    # pressure); a log axis just cannot draw that one point.
+    log_ok = (positive.size > 0 and float(np.min(finite)) >= 0.0)
     if process_type == "drainage":
-        # Log scale; guard against a nonpositive minimum.
-        y_min = max(float(np.nanmin(Pm)) * 0.5, 1e-2)
-        y_max = float(np.nanmax(Pm)) * 2.0
-        title = (f"Capillary pressure — drainage ({model_name}); "
-                 f"S_inj = 1 − S_w (injected = non-wetting)")
+        sat_note = "S_inj = 1 − S_w (injected = non-wetting)"
+    else:
+        sat_note = "S_inj = S_w (injected = wetting)"
+    title = f"Capillary pressure — {process_type} ({model_name}); {sat_note}"
+
+    if process_type == "drainage" and log_ok:
+        y_min = max(float(np.min(positive)) * 0.5, 1e-2)
+        y_max = float(np.max(positive)) * 2.0
         _apply_layout(
             fig,
             "<b>S_inj  [-]</b>", "<b>Pc  [mbar]</b>",
@@ -182,18 +194,17 @@ def build_pc_chart(pc_data, S_inj_r, S_disp_r):
     else:
         # Linear scale, symmetric around zero when Pc crosses it, with
         # a dotted horizontal reference line at Pc = 0.
-        pc_max_abs = max(float(np.nanmax(np.abs(Pm))), 1.0)
-        if float(np.nanmin(Pm)) < 0.0:
+        pc_max_abs = max(float(np.max(np.abs(finite))), 1.0) \
+            if finite.size else 1.0
+        if finite.size and float(np.min(finite)) < 0.0:
             # Pc crosses zero -> symmetric range with a small pad.
             y_min = -pc_max_abs * 1.10
             y_max = +pc_max_abs * 1.10
         else:
-            # Pc stayed non-negative even under imbibition (weak oil-wet
-            # contribution). Show 0 at the axis to preserve context.
+            # Pc stayed non-negative (e.g. weak oil-wet contribution
+            # under imbibition). Show 0 at the axis to preserve context.
             y_min = 0.0
             y_max = pc_max_abs * 1.10
-        title = (f"Capillary pressure — imbibition ({model_name}); "
-                 f"S_inj = S_w (injected = wetting)")
         _apply_layout(
             fig,
             "<b>S_inj  [-]</b>", "<b>Pc  [mbar]</b>",
@@ -409,3 +420,26 @@ def render_chart_html(fig, autoplay=False):
 </script>
 """
     return html_str
+
+
+def show_chart(fig, height, autoplay=False):
+    """
+    Put a Plotly figure on the page inside an iframe of fixed height.
+
+    The charts are rendered as HTML with Plotly loaded from the CDN, plus
+    a small autoplay script for the animated ones, so they need an
+    iframe that runs JavaScript. Streamlit 1.56 introduced st.iframe for
+    this and deprecated st.components.v1.html; the pinned 1.50 has only
+    the latter. Using whichever exists keeps every page working on both,
+    so a Streamlit upgrade needs no page edits.
+
+    `fig` may also be an HTML string already produced by
+    render_chart_html.
+    """
+    html_str = fig if isinstance(fig, str) else \
+        render_chart_html(fig, autoplay=autoplay)
+    if hasattr(st, "iframe"):
+        st.iframe(html_str, height=int(height))
+    else:
+        import streamlit.components.v1 as components
+        components.html(html_str, height=int(height), scrolling=False)
