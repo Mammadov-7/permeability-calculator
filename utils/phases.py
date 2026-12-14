@@ -17,7 +17,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from utils.eos import GERG_COMPONENTS, coolprop_constants, coolprop_fluids
+from utils.eos import coolprop_constants, coolprop_fluids
 from utils.units import DENSITY_TO_KGM3, VISCOSITY_TO_CP, convert
 from utils.ui import input_row
 
@@ -171,18 +171,21 @@ def _fluid_data_inputs(key_prefix):
             mm = st.number_input("Molar mass [g/mol]", value=0.0,
                                  min_value=0.0, format="%.4f",
                                  key=f"{key_prefix}_custom_mm")
-        gerg = st.selectbox(
-            "GERG-2008 component (optional)",
-            ["none"] + list(GERG_COMPONENTS), index=0,
-            key=f"{key_prefix}_custom_gerg",
-        )
+        # No GERG-2008 choice here. GERG does not use Tc and Pc: it loads
+        # its own fitted constants for one of its 21 named components,
+        # so naming a component beside hand-typed constants could give
+        # one phase two different fluids (PR on the typed one, GERG on
+        # the named one). All 21 are in the CoolProp list, where the
+        # lookup sets the GERG name from the same fluid.
+        st.caption("GERG-2008 is only available for its 21 components, "
+                   "which are all in the CoolProp list above — pick the "
+                   "fluid there to use it.")
         if tc > 0 and pc_bar > 0:
             data.update({"Tc_K": tc, "Pc_Pa": pc_bar * 1e5, "omega": om})
         else:
             st.caption("Enter Tc and Pc (both > 0) to make Peng-Robinson "
                        "available.")
         data["molar_mass_g_mol"] = mm if mm > 0 else None
-        data["gerg_component"] = None if gerg == "none" else gerg
         return data, None
 
     looked_up = coolprop_constants(choice)
@@ -224,17 +227,13 @@ def _custom_phase_form(key_prefix):
     # An empty name takes the looked-up fluid's name.
     final_name = name.strip() or looked_up_name or "Custom"
 
-    # Default EOS choice based on type; can override for exotic cases.
-    eos_default = "ideal_gas" if type_ == "gas" else "incompressible"
-    eos_model = st.selectbox(
-        "EOS model", ["incompressible", "ideal_gas"],
-        index=["incompressible", "ideal_gas"].index(eos_default),
-        key=f"{key_prefix}_custom_eos",
-        help="Incompressible = constant compressibility you supply. "
-             "Ideal gas = c computed from local pressure (c = 1/P).",
-    )
+    # The type decides the compressibility treatment: a gas gets c from an
+    # EOS (chosen in the page's own EOS dropdown, which lists every model
+    # the fluid data allows); a liquid gets a constant c entered here. A
+    # gas with a measured constant c is covered by the page's override.
+    eos_model = "ideal_gas" if type_ == "gas" else "incompressible"
 
-    # Compressibility field only needed for incompressible EOS.
+    # Compressibility field only needed for a liquid (constant c).
     c_val = None
     if eos_model == "incompressible":
         c_val = st.number_input(
