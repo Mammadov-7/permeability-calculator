@@ -12,6 +12,8 @@ EOS-aware compressibility:
       model at the back-pressure and temperature, side by side.
 """
 
+import json
+
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -399,7 +401,21 @@ with tab_abs:
         run = st.button("▶ RUN MATCH", type="primary")
 
     # ── Compute (only if Run pressed) ───────────────────────────────────────
+    # The last result is kept in the session together with a fingerprint
+    # of every input it came from. A rerun that is not a new match (e.g.
+    # ticking the log-time box) shows it again; any change to an input
+    # makes the fingerprints differ, so a stale result is never shown.
+    _fingerprint = json.dumps(
+        [L_val, L_unit, A_val, A_unit, phi_val, phi_unit,
+         q_val, q_vol_unit, q_time_unit, p_val, p_unit, dp_val, dp_unit,
+         t_val, t_unit, T_val, T_unit, eos_model, field_editable,
+         c_manual_Pa, phase],
+        sort_keys=True, default=str,
+    )
     result = None
+    _saved = st.session_state.get("op_result")
+    if not run and _saved and _saved[0] == _fingerprint:
+        result = _saved[1]
     if run:
         try:
             L_cm           = convert(L_val,   L_unit,   LENGTH_TO_CM)
@@ -462,6 +478,7 @@ with tab_abs:
             "target_dp": target_dp_mbar, "total_time": total_time_min,
             "c_used": c_used, "eos_name": eos.name, "phase": phase["name"],
         }
+        st.session_state["op_result"] = (_fingerprint, result)
 
     # ── Right column: results ───────────────────────────────────────────────
     with right:
