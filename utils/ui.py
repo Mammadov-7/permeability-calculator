@@ -31,7 +31,11 @@ footer                        {visibility: hidden;}
 
 html, body, [class*="css"] { font-family: 'Courier New', monospace; }
 
+/* The button that re-opens a collapsed sidebar sits inside the header,
+   which is hidden above. visibility is inherited but a child can turn it
+   back on, so the button stays usable; opacity alone cannot do that. */
 [data-testid="stExpandSidebarButton"] {
+    visibility: visible !important;
     opacity: 1 !important;
     color: #2DD4BF !important;
     background: #0F1A1F !important;
