@@ -92,7 +92,7 @@ class PosteriorProblem:
 
     def __init__(self, inp, t_min, dp_measured, fit_mask,
                  sigma_mbar=None, sigma_hat=None, truth_params=None,
-                 start_params=None):
+                 start_params=None, bounds=None):
         self.inp = copy.deepcopy(inp)
         self.t = np.asarray(t_min, dtype=float)
         self.dp = np.asarray(dp_measured, dtype=float)
@@ -111,8 +111,13 @@ class PosteriorProblem:
                            if m]
         if not self.free_names:
             raise ValueError("At least one parameter must be free.")
-        self.bounds = [tuple(map(float, model_cls.parameter_bounds[n]))
-                       for n in self.free_names]
+        # Prior bounds: the kr model's own bounds unless overridden (the
+        # calibration check in tools/run_sbc.py uses a narrower range).
+        self.bounds_override = ({k: tuple(map(float, v))
+                                 for k, v in bounds.items()}
+                                if bounds else None)
+        src = self.bounds_override or model_cls.parameter_bounds
+        self.bounds = [tuple(map(float, src[n])) for n in self.free_names]
         self.fixed = {n: float(self.inp["kr"]["params"][n])
                       for n in self.param_names}
 
@@ -235,6 +240,7 @@ class PosteriorProblem:
             "sigma_hat": self.sigma_hat,
             "truth_params": self.truth_params,
             "start_params": self.start_params,
+            "bounds": self.bounds_override,
         }
 
     def to_json(self):
@@ -248,7 +254,8 @@ class PosteriorProblem:
                    sigma_mbar=d.get("sigma_mbar"),
                    sigma_hat=d.get("sigma_hat"),
                    truth_params=d.get("truth_params"),
-                   start_params=d.get("start_params"))
+                   start_params=d.get("start_params"),
+                   bounds=d.get("bounds"))
 
     @classmethod
     def from_json(cls, text):
