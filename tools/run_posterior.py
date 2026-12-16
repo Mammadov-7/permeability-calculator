@@ -13,6 +13,10 @@ Usage (from the repository root, with the venv active):
     python tools/run_posterior.py posterior_problem.json
     python tools/run_posterior.py posterior_problem.json --workers 6
     python tools/run_posterior.py posterior_problem.json --out mychain.h5
+    python tools/run_posterior.py posterior_problem.json --moves stretch
+
+Moves: differential-evolution moves by default (see utils/posterior.py);
+--moves stretch uses emcee's original stretch move instead.
 
 Run the same command again to resume: if the output file already holds
 steps for this problem, sampling continues from the last step.
@@ -51,6 +55,7 @@ def main():
 
     from utils.posterior import (
         PosteriorProblem, make_sampler, CONVERGENCE_FACTOR, PROBLEM_ATTR,
+        MOVES_ATTR, MOVE_LABELS, DEFAULT_MOVES,
     )
 
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
@@ -70,6 +75,9 @@ def main():
                     help="CPU processes (default: all cores minus one; "
                          "1 = no parallelism)")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--moves", choices=sorted(MOVE_LABELS),
+                    default=DEFAULT_MOVES,
+                    help="proposal moves (default: de)")
     args = ap.parse_args()
 
     with open(args.problem, "r", encoding="utf-8") as f:
@@ -79,30 +87,43 @@ def main():
     out = args.out or os.path.splitext(args.problem)[0] + ".h5"
     nwalkers = max(int(args.walkers), 2 * problem.ndim)
 
-    # Resume only when the file holds a chain for this same problem.
+    # Resume only when the file holds a chain for this same problem and
+    # the same moves (a chain must not switch proposal halfway).
     backend = emcee.backends.HDFBackend(out)
     resume = False
     if os.path.exists(out):
         try:
             with h5py.File(out, "r") as f:
                 same = f.attrs.get(PROBLEM_ATTR, None)
+                old_moves = f.attrs.get(MOVES_ATTR, "stretch")
             if isinstance(same, bytes):
                 same = same.decode("utf-8")
+            if isinstance(old_moves, bytes):
+                old_moves = old_moves.decode("utf-8")
             resume = (same == problem_text and backend.iteration > 0
                       and backend.shape == (nwalkers, problem.ndim))
+            if resume and old_moves != args.moves:
+                print(f"{out} holds a chain run with {old_moves!r} moves, "
+                      f"not {args.moves!r}. Use --moves {old_moves} to "
+                      f"resume it, or --out to start a new file.")
+                sys.exit(1)
+        except SystemExit:
+            raise
         except Exception:
             resume = False
     if not resume:
         backend.reset(nwalkers, problem.ndim)
         with h5py.File(out, "a") as f:
             f.attrs[PROBLEM_ATTR] = problem_text
+            f.attrs[MOVES_ATTR] = args.moves
 
     n_workers = (max(1, (os.cpu_count() or 2) - 1) if args.workers <= 0
                  else int(args.workers))
 
     print(f"Problem: {problem.model_name}, free = {problem.display_names}")
     print(f"Noise: {'known, sigma = %.4g mbar' % problem.sigma_known if not problem.sample_sigma else 'sampled jointly'}")
-    print(f"Walkers: {nwalkers} · workers: {n_workers} · output: {out}")
+    print(f"Walkers: {nwalkers} · workers: {n_workers} · "
+          f"moves: {MOVE_LABELS[args.moves]} · output: {out}")
     if resume:
         print(f"Resuming from step {backend.iteration}.")
         p0 = None
@@ -118,7 +139,8 @@ def main():
     # Fresh runs are seeded (reproducible); a resumed run continues the
     # random state saved in the file.
     sampler = make_sampler(problem, nwalkers, backend=backend, pool=pool,
-                           seed=None if resume else args.seed)
+                           seed=None if resume else args.seed,
+                           moves=args.moves)
     start_state = p0 if p0 is not None else backend.get_last_sample()
     remaining = max(int(args.max_steps) - backend.iteration, 0)
 
