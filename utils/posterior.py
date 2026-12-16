@@ -92,10 +92,20 @@ class PosteriorProblem:
 
     def __init__(self, inp, t_min, dp_measured, fit_mask,
                  sigma_mbar=None, sigma_hat=None, truth_params=None,
-                 start_params=None, bounds=None):
+                 start_params=None, bounds=None, t_split=None):
         self.inp = copy.deepcopy(inp)
-        self.t = np.asarray(t_min, dtype=float)
-        self.dp = np.asarray(dp_measured, dtype=float)
+        # The whole record is kept (t_all, dp_all). With t_split set, only
+        # the points up to t_split are fitted (the history period) and the
+        # rest are held out to test the forecast (Step 3.4). self.t and
+        # self.dp are the fitted points, so the likelihood is unchanged.
+        self.t_all = np.asarray(t_min, dtype=float)
+        self.dp_all = np.asarray(dp_measured, dtype=float)
+        self.t_split = (float(t_split) if t_split is not None
+                        and t_split < float(self.t_all.max()) else None)
+        hist = (self.t_all <= self.t_split if self.t_split is not None
+                else np.ones(self.t_all.size, dtype=bool))
+        self.t = self.t_all[hist]
+        self.dp = self.dp_all[hist]
         self.n = int(self.t.size)
         self.fit_mask = [bool(m) for m in fit_mask]
         self.truth_params = dict(truth_params) if truth_params else None
@@ -111,6 +121,11 @@ class PosteriorProblem:
                            if m]
         if not self.free_names:
             raise ValueError("At least one parameter must be free.")
+        if self.n < len(self.free_names) + 2:
+            raise ValueError(
+                f"The history period holds {self.n} points; at least "
+                f"{len(self.free_names) + 2} are needed to fit "
+                f"{len(self.free_names)} parameters. Move the split later.")
         # Prior bounds: the kr model's own bounds unless overridden (the
         # calibration check in tools/run_sbc.py uses a narrower range).
         self.bounds_override = ({k: tuple(map(float, v))
@@ -233,8 +248,9 @@ class PosteriorProblem:
         return {
             "format": "coreflood-posterior-problem/1",
             "inp": self.inp,
-            "t_min": self.t.tolist(),
-            "dp_measured": self.dp.tolist(),
+            "t_min": self.t_all.tolist(),
+            "dp_measured": self.dp_all.tolist(),
+            "t_split": self.t_split,
             "fit_mask": self.fit_mask,
             "sigma_mbar": self.sigma_known,
             "sigma_hat": self.sigma_hat,
@@ -255,7 +271,8 @@ class PosteriorProblem:
                    sigma_hat=d.get("sigma_hat"),
                    truth_params=d.get("truth_params"),
                    start_params=d.get("start_params"),
-                   bounds=d.get("bounds"))
+                   bounds=d.get("bounds"),
+                   t_split=d.get("t_split"))
 
     @classmethod
     def from_json(cls, text):
@@ -273,7 +290,7 @@ def _json_default(o):
 
 
 # -- Building a problem from a Comparison run --------------------------------
-def problem_from_comparison(inp, data, runs, fit_mask):
+def problem_from_comparison(inp, data, runs, fit_mask, t_split=None):
     """
     Assemble a PosteriorProblem from what the Comparison page stores:
     cmp_data (times, measured dP, sigma, truth), cmp_runs (start from the
@@ -296,6 +313,7 @@ def problem_from_comparison(inp, data, runs, fit_mask):
         inp, data["t_min"], data["dp_measured"], fit_mask,
         sigma_mbar=sigma_known, sigma_hat=sigma_hat,
         truth_params=data.get("truth_params"), start_params=start,
+        t_split=t_split,
     )
 
 
