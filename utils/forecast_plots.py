@@ -116,3 +116,39 @@ def build_kr_band_chart(kb, inj_name="injected", disp_name="displaced"):
     fig.update_layout(legend=dict(x=0.98, xanchor="right", y=0.03,
                                   yanchor="bottom"))
     return fig
+
+
+def build_split_chart(t, dp, t_split):
+    """Measured dP with the history and forecast periods marked, for
+    choosing the split before anything is run."""
+    t = np.asarray(t, dtype=float)
+    dp = np.asarray(dp, dtype=float)
+    hist = t <= t_split
+    fig = go.Figure([
+        go.Scatter(x=t[hist], y=dp[hist], mode="markers",
+                   marker=dict(color=COLOR_AXIS, size=6),
+                   name=f"history — fitted ({int(hist.sum())} points)",
+                   hovertemplate="t=%{x:.2f} min<br>ΔP=%{y:.2f} mbar"
+                                 "<extra></extra>"),
+        go.Scatter(x=t[~hist], y=dp[~hist], mode="markers",
+                   marker=dict(color=COLOR_REF, size=7,
+                               symbol="diamond-open", line=dict(width=1.6)),
+                   name=f"forecast period — held out "
+                        f"({int((~hist).sum())} points)",
+                   hovertemplate="t=%{x:.2f} min<br>ΔP=%{y:.2f} mbar"
+                                 "<extra></extra>"),
+    ])
+    fig.add_vrect(x0=0.0, x1=t_split, fillcolor="rgba(11, 16, 20, 0.05)",
+                  line_width=0)
+    fig.add_vline(x=t_split, line=dict(color=COLOR_AXIS, width=1,
+                                       dash="dot"),
+                  annotation_text="history | forecast",
+                  annotation_position="top",
+                  annotation_font=dict(color=COLOR_AXIS,
+                                       family="Courier New", size=11))
+    _apply_layout(fig, "<b>Time [min]</b>", "<b>ΔP [mbar]</b>",
+                  (0.0, float(t.max())), (0.0, float(np.nanmax(dp)) * 1.08),
+                  "Measured data: history and forecast periods",
+                  showlegend=True, height=380)
+    fig.update_layout(legend=dict(x=0.98, xanchor="right"))
+    return fig

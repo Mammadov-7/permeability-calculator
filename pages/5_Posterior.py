@@ -26,12 +26,11 @@ from utils.posterior import (
     problem_from_comparison, run_chain, chain_arrays, diagnose,
     flat_samples, summary_rows, correlation_matrix, estimate_minutes,
     load_h5, CONVERGENCE_FACTOR, SIGMA_NAME, DEFAULT_MOVES, MOVE_LABELS,
+    acceptance_note,
 )
 from utils.posterior_plots import build_corner, build_traces
-from utils.forecast import (
-    DEFAULT_DRAWS, interval, kr_bands, posterior_prediction,
-)
-from utils.forecast_plots import build_kr_band_chart, build_prediction_chart
+from utils.forecast import DEFAULT_DRAWS
+from utils.forecast_ui import run_prediction, show_prediction
 from utils.uncertainty import screen_runs_by_fit
 
 st.set_page_config(
@@ -64,31 +63,11 @@ cmp_inp = st.session_state.get("cmp_inp")
 st.markdown('<div class="section-label">▌ DATASET</div>',
             unsafe_allow_html=True)
 
-# Forecast test (Step 3.4): fit only the history period, hold out the rest.
-t_split = None
-if cmp_data and cmp_runs and cmp_mask and cmp_inp:
-    _t_end = float(max(cmp_data["t_min"]))
-    hold_out = st.checkbox(
-        "Hold out the later data to test a forecast",
-        value=False, key="post_holdout",
-        help="Blind test, as in history matching: the chain is fitted only "
-             "to the points up to the split time, and the later points are "
-             "kept back to check the forecast in 'Posterior prediction' "
-             "below.")
-    if hold_out:
-        t_split = st.number_input(
-            "History period ends at [min]", min_value=0.0,
-            max_value=_t_end, value=round(0.25 * _t_end, 2), step=0.5,
-            key="post_t_split",
-            help="Points up to this time are fitted; later ones are held "
-                 "out. The forecast is most informative when the split "
-                 "falls after breakthrough.")
-
 problem = None
 if cmp_data and cmp_runs and cmp_mask and cmp_inp:
     try:
         problem = problem_from_comparison(cmp_inp, cmp_data, cmp_runs,
-                                          cmp_mask, t_split=t_split)
+                                          cmp_mask)
     except ValueError as e:
         st.error(f"Could not set up the posterior from the Comparison "
                  f"run: {e}")
@@ -112,13 +91,8 @@ else:
                           f"</code>" for n in problem.free_names)
     st.markdown(
         f'<div class="metric-card">'
-        + (f'<b>Points fitted:</b> <code>{problem.n}</code> of '
-           f'<code>{problem.t_all.size}</code> (t ≤ '
-           f'<code>{problem.t_split:g} min</code>; the remaining '
-           f'<code>{problem.t_all.size - problem.n}</code> are held out) · '
-           if problem.t_split is not None else
-           f'<b>Points:</b> <code>{problem.n}</code> · ')
-        + f'<b>model:</b> <code>{problem.model_name}</code> · '
+        f'<b>Points:</b> <code>{problem.n}</code> · '
+        f'<b>model:</b> <code>{problem.model_name}</code> · '
         f'<b>sampled:</b> {", ".join(problem.display_names)}<br>'
         f'<b>Noise:</b> {noise}<br>'
         f'<b>Walkers start near the best optimizer fit:</b> {start_str}'
@@ -276,31 +250,7 @@ if res:
                 unsafe_allow_html=True)
     spt = diag["steps_per_tau"]
     acc = diag["accept_mean"]
-    # emcee's published rule of thumb (Foreman-Mackey et al. 2013,
-    # after Gelman, Roberts & Gilks 1996) is 0.2-0.5. The stretch move
-    # has no step size to tune, so a value somewhat above 0.5 is not a
-    # fault in itself; the autocorrelation time is what decides whether
-    # the chain is long enough. Only a value near either extreme is a
-    # real warning sign.
-    # DE moves scale their jump by 2.38/sqrt(2 d), the random-walk
-    # optimal-scaling rule, which aims at an acceptance near 0.23; values
-    # around 0.2 are therefore what they should give.
-    moves_used = res.get("moves", "stretch")
-    if moves_used == "de" and 0.15 <= acc <= 0.5:
-        acc_note = ("normal for DE moves, whose step size aims at "
-                    "about 0.23")
-    elif moves_used == "de" and acc < 0.15:
-        acc_note = "low even for DE moves — τ will be long"
-    elif 0.2 <= acc <= 0.5:
-        acc_note = "within emcee's suggested 0.2–0.5"
-    elif 0.5 < acc <= 0.7:
-        acc_note = ("a little above emcee's suggested 0.2–0.5 — normal "
-                    "for this sampler; τ decides convergence")
-    elif acc < 0.2:
-        acc_note = "low — walkers rarely move; τ will be long"
-    else:
-        acc_note = ("very high — nearly every step is accepted, so "
-                    "the data barely constrains some direction")
+    acc_note = acceptance_note(acc, res.get("moves", "stretch"))
     if diag["converged"]:
         verdict = (f'<span style="color:#16A34A"><b>Converged</b></span> — '
                    f'chain is {spt:.0f} autocorrelation times long '
@@ -387,99 +337,22 @@ if res:
         file_name="posterior_samples.csv", mime="text/csv",
         key="post_dl_samples")
 
-    # -- Posterior prediction and forecast test (Step 3.4) -------------------
-    st.markdown('<div class="section-label">▌ POSTERIOR PREDICTION</div>',
+    # -- Prediction from the posterior -------------------------------------
+    st.markdown('<div class="section-label">▌ PREDICTION</div>',
                 unsafe_allow_html=True)
-    held_txt = (f" The chain was fitted to t ≤ {prob.t_split:g} min only; "
-                f"the later points test the forecast."
-                if prob.t_split is not None else "")
     st.caption(
-        f"Runs {DEFAULT_DRAWS} posterior draws through the simulator and "
-        f"shows the spread of the predicted pressure drop, breakthrough, "
-        f"recovery and kr curves.{held_txt}")
-    pred_key = id(res)
+        f"Runs {DEFAULT_DRAWS} parameter sets from the posterior through the "
+        f"simulator and shows the spread of the predicted pressure drop, "
+        f"breakthrough, recovery and kr curves. To test a forecast on data "
+        f"the fit has not seen, use the History Matching page.")
     stored = st.session_state.get("post_pred")
-    if stored and stored.get("key") != pred_key:
+    if stored and stored.get("key") != id(res):
         stored = None
-    if st.button(f"▶  Compute prediction ({DEFAULT_DRAWS} forward runs)",
+    if st.button(f"▶  Run prediction ({DEFAULT_DRAWS} simulations)",
                  key="post_pred_run"):
-        pbar = st.progress(0.0)
-        pstat = st.empty()
-        t0p = time.perf_counter()
-
-        def _on_pred(i, n):
-            if i == 1 or i % max(1, n // 40) == 0 or i == n:
-                el = time.perf_counter() - t0p
-                pbar.progress(min(i / n, 1.0))
-                pstat.markdown(
-                    f'<div class="metric-card">forward run <code>{i}</code>'
-                    f' of <code>{n}</code> · about '
-                    f'<code>{int(el / i * (n - i))} s</code> left</div>',
-                    unsafe_allow_html=True)
-
-        try:
-            with st.spinner("Running posterior draws forward…"):
-                pred = posterior_prediction(res, DEFAULT_DRAWS, seed=0,
-                                            on_sample=_on_pred)
-                kb = kr_bands(pred)
-            stored = {"key": pred_key, "pred": pred, "kr": kb}
+        out = run_prediction(res, "Running the posterior forward…")
+        if out:
+            stored = {"key": id(res), **out}
             st.session_state["post_pred"] = stored
-        except Exception as e:
-            st.error(f"Prediction failed: {e}")
-        finally:
-            pbar.empty(); pstat.empty()
-
     if stored:
-        pred, kb = stored["pred"], stored["kr"]
-        show_chart(build_prediction_chart(pred), height=500)
-        st.caption(
-            "Dark band: spread of the simulated curves (parameter "
-            "uncertainty). Light band: the same with measurement noise "
-            "added — where a repeat measurement would fall 90% of the "
-            "time; measured points are judged against this one.")
-
-        bt = interval(pred["bt_time"])
-        rf = interval(pred["rf_final"] * 100.0)
-        n_bt = int(np.sum(np.isfinite(pred["bt_time"])))
-        st.dataframe(pd.DataFrame([
-            {"Quantity": "Breakthrough time [min]", "Median": bt[0],
-             "5%": bt[1], "95%": bt[2],
-             "Note": (f"{n_bt} of {pred['n_ok']} draws break through"
-                      if n_bt < pred["n_ok"] else "")},
-            {"Quantity": "Recovery at end [% of displaced phase]",
-             "Median": rf[0], "5%": rf[1], "95%": rf[2], "Note": ""},
-        ]), hide_index=True,
-            column_config={c: st.column_config.NumberColumn(format="%.4g")
-                           for c in ("Median", "5%", "95%")})
-
-        rows = []
-        for label, sc in (("History (fitted)", pred["score_history"]),
-                          ("Held out (forecast)", pred["score_heldout"])):
-            if sc:
-                rows.append({
-                    "Points": label, "n": sc["n"],
-                    "Inside 90% band": f"{sc['coverage'] * 100:.0f}%",
-                    "CRPS, posterior [mbar]": sc["crps"],
-                    "Abs. error, best fit [mbar]": sc["map_mae"]})
-        if rows:
-            st.markdown('<div class="section-label">▌ FORECAST SCORE</div>',
-                        unsafe_allow_html=True)
-            st.dataframe(pd.DataFrame(rows), hide_index=True,
-                         column_config={c: st.column_config.NumberColumn(
-                             format="%.4g") for c in (
-                             "CRPS, posterior [mbar]",
-                             "Abs. error, best fit [mbar]")})
-            st.caption(
-                "Inside 90% band: about 90% means the uncertainty is "
-                "honest; much less means the forecast is overconfident. "
-                "CRPS (continuous ranked probability score, lower is "
-                "better) rewards a band that is centred and narrow; for a "
-                "single best-fit curve it equals the absolute error, so "
-                "the last two columns compare directly.")
-        if pred["n_failed"]:
-            st.caption(f"{pred['n_failed']} draws failed in the simulator "
-                       f"and were left out.")
-
-        show_chart(build_kr_band_chart(
-            kb, prob.inp["injected"]["name"],
-            prob.inp["displaced"]["name"]), height=460)
+        show_prediction(stored, prob)

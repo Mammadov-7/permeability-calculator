@@ -68,6 +68,32 @@ MOVES_ATTR = "coreflood_moves"   # .h5 attribute recording the move set
 MOVE_LABELS = {"de": "DE moves", "stretch": "stretch move"}
 
 
+def acceptance_note(acc, moves):
+    """
+    Plain-language reading of the mean acceptance fraction.
+
+    emcee's published rule of thumb (Foreman-Mackey et al. 2013, after
+    Gelman, Roberts & Gilks 1996) is 0.2-0.5. The stretch move has no step
+    size to tune, so a value somewhat above 0.5 is not a fault in itself;
+    the autocorrelation time decides whether the chain is long enough.
+    DE moves scale their jump by 2.38/sqrt(2 d), the random-walk
+    optimal-scaling rule, which aims at an acceptance near 0.23.
+    """
+    if moves == "de" and 0.15 <= acc <= 0.5:
+        return "normal for DE moves, whose step size aims at about 0.23"
+    if moves == "de" and acc < 0.15:
+        return "low even for DE moves — τ will be long"
+    if 0.2 <= acc <= 0.5:
+        return "within emcee's suggested 0.2–0.5"
+    if 0.5 < acc <= 0.7:
+        return ("a little above emcee's suggested 0.2–0.5 — normal for "
+                "this sampler; τ decides convergence")
+    if acc < 0.2:
+        return "low — walkers rarely move; τ will be long"
+    return ("very high — nearly every step is accepted, so the data "
+            "barely constrains some direction")
+
+
 def make_moves(moves):
     """emcee move set for a name: "de" (default) or "stretch"."""
     import emcee
@@ -123,7 +149,8 @@ class PosteriorProblem:
             raise ValueError("At least one parameter must be free.")
         if self.n < len(self.free_names) + 2:
             raise ValueError(
-                f"The history period holds {self.n} points; at least "
+                f"The history period holds {self.n} "
+                f"point{'s' if self.n != 1 else ''}; at least "
                 f"{len(self.free_names) + 2} are needed to fit "
                 f"{len(self.free_names)} parameters. Move the split later.")
         # Prior bounds: the kr model's own bounds unless overridden (the
