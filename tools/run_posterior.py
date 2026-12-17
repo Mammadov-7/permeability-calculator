@@ -178,8 +178,9 @@ def main():
             pool.close()
             pool.join()
 
-    print(f"Saved {backend.iteration} steps to {out}. Upload this file on "
-          f"the Posterior page.")
+    print(f"Saved {backend.iteration} steps to {out}. Upload it on the "
+          f"Posterior page for the parameter ranges, and on the History "
+          f"Matching page for the forecast or fit check.")
 
 
 if __name__ == "__main__":      # required for multiprocessing on Windows

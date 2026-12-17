@@ -29,8 +29,6 @@ from utils.posterior import (
     acceptance_note,
 )
 from utils.posterior_plots import build_corner, build_traces
-from utils.forecast import DEFAULT_DRAWS
-from utils.forecast_ui import run_prediction, show_prediction
 from utils.uncertainty import screen_runs_by_fit
 
 st.set_page_config(
@@ -337,22 +335,8 @@ if res:
         file_name="posterior_samples.csv", mime="text/csv",
         key="post_dl_samples")
 
-    # -- Prediction from the posterior -------------------------------------
-    st.markdown('<div class="section-label">▌ PREDICTION</div>',
-                unsafe_allow_html=True)
     st.caption(
-        f"Runs {DEFAULT_DRAWS} parameter sets from the posterior through the "
-        f"simulator and shows the spread of the predicted pressure drop, "
-        f"breakthrough, recovery and kr curves. To test a forecast on data "
-        f"the fit has not seen, use the History Matching page.")
-    stored = st.session_state.get("post_pred")
-    if stored and stored.get("key") != id(res):
-        stored = None
-    if st.button(f"▶  Run prediction ({DEFAULT_DRAWS} simulations)",
-                 key="post_pred_run"):
-        out = run_prediction(res, "Running the posterior forward…")
-        if out:
-            stored = {"key": id(res), **out}
-            st.session_state["post_pred"] = stored
-    if stored:
-        show_prediction(stored, prob)
+        "To run these parameter sets forward (pressure drop, breakthrough, "
+        "recovery and kr bands), use the History Matching page: load this "
+        "chain's .h5 file there, or set the history to the whole record, "
+        "for a fit check; or set an earlier history to test a forecast.")

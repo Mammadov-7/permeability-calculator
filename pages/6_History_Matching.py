@@ -12,6 +12,10 @@ follow established practice:
   - The forecast is tested blind: the later part of the record is held
     out of the match and used only to grade the forecast (coverage of the
     90% band and CRPS; see utils/forecast.py).
+  - Prediction from the matched ensemble lives here only, as in CMOST,
+    where the history-matching study feeds the probabilistic forecast.
+    With the history set to the whole record (or a whole-record chain
+    loaded from the Posterior page) step 3 becomes a fit check.
 
 The dataset is the one from the last Comparison run in this session, as
 on the Posterior page. Long matches run on your own computer with
@@ -86,7 +90,9 @@ else:
         value=round(0.25 * t_end, 2), step=0.5, key="hm_t_split",
         help="Points up to this time are matched; later points are held "
              "out to test the forecast. A forecast is only reliable once "
-             "breakthrough falls inside the history period.")
+             "breakthrough falls inside the history period. Set it to the "
+             "end of the record to match every point; step 3 then checks "
+             "the fit instead of a forecast.")
     show_chart(build_split_chart(t_all, cmp_data["dp_measured"], t_split),
                height=410)
     try:
@@ -96,10 +102,11 @@ else:
         st.error(str(e))
     if problem is not None and problem.t_split is None:
         st.markdown(
-            '<div class="warn-box">The history period covers the whole '
-            'record, so nothing is left to test the forecast on. Move the '
-            'split earlier.</div>', unsafe_allow_html=True)
-        problem = None
+            '<div class="info-box">The history period covers the whole '
+            'record: every point is matched and nothing is held out. Step 3 '
+            'then shows how well the matched models fit the data (a fit '
+            'check) instead of testing a forecast.</div>',
+            unsafe_allow_html=True)
 
 # -- 2. Run history matching ------------------------------------------------------
 st.markdown('<div class="section-label">▌ 2 · RUN HISTORY MATCHING</div>',
@@ -206,8 +213,11 @@ with st.expander("Long run on your computer", expanded=False):
         else:
             st.caption("Set a history period above to export a problem.")
     with lc2:
-        up = st.file_uploader("Load a finished match (.h5)", type=["h5"],
-                              key="hm_upload")
+        up = st.file_uploader(
+            "Load a finished match (.h5)", type=["h5"], key="hm_upload",
+            help="A file written by tools/run_posterior.py, from this page "
+                 "or the Posterior page. A whole-record file from the "
+                 "Posterior page gives a fit check in step 3.")
         if up is not None:
             key = (up.name, up.size)
             if st.session_state.get("hm_upload_key") != key:
@@ -218,11 +228,6 @@ with st.expander("Long run on your computer", expanded=False):
                         f.write(up.getbuffer())
                         tmp = f.name
                     prob_f, arrays_f = load_h5(tmp)
-                    if prob_f.t_split is None:
-                        st.warning(
-                            "This file was matched to the whole record, so "
-                            "it has no held-out period to forecast. Use a "
-                            "problem file downloaded from this page.")
                     st.session_state["hm_result"] = {
                         "problem": prob_f, "arrays": arrays_f,
                         "moves": arrays_f.get("moves", "stretch"),
@@ -275,26 +280,35 @@ if res:
                      format="%.4g") for c in
                      ["Median", "5%", "95%", "Truth"] if c in show})
     st.caption("Every parameter set in these ranges reproduces the history "
-               "within the measurement noise. The corner plot and "
-               "convergence detail are on the Posterior page.")
+               "within the measurement noise.")
 
-# -- 3. Run forecast ----------------------------------------------------------------
-st.markdown('<div class="section-label">▌ 3 · RUN FORECAST</div>',
+# -- 3. Run forecast (or fit check) ------------------------------------------------
+has_split = bool(res) and res["problem"].t_split is not None
+step3 = "RUN FORECAST" if (has_split or not res) else "RUN FIT CHECK"
+st.markdown(f'<div class="section-label">▌ 3 · {step3}</div>',
             unsafe_allow_html=True)
 if not res:
     st.caption("Run history matching first.")
 else:
-    st.caption(
-        f"Runs {DEFAULT_DRAWS} matched models over the whole record and "
-        f"compares their forecast with the held-out data.")
+    if has_split:
+        st.caption(
+            f"Runs {DEFAULT_DRAWS} matched models over the whole record and "
+            f"compares their forecast with the held-out data.")
+        label = f"▶  Run forecast ({DEFAULT_DRAWS} simulations)"
+    else:
+        st.caption(
+            f"This match used the whole record, so nothing is held out. "
+            f"Runs {DEFAULT_DRAWS} matched models and checks how well they "
+            f"fit the data, with the spread of breakthrough, recovery and "
+            f"kr curves.")
+        label = f"▶  Run fit check ({DEFAULT_DRAWS} simulations)"
     stored = st.session_state.get("hm_pred")
     if stored and stored.get("key") != id(res):
         stored = None
-    if st.button(f"▶  Run forecast ({DEFAULT_DRAWS} simulations)",
-                 type="primary", key="hm_forecast"):
+    if st.button(label, type="primary", key="hm_forecast"):
         out = run_prediction(res, "Running the matched models forward…")
         if out:
             stored = {"key": id(res), **out}
             st.session_state["hm_pred"] = stored
     if stored:
-        show_prediction(stored, res["problem"], forecast_mode=True)
+        show_prediction(stored, res["problem"], forecast_mode=has_split)
