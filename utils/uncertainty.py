@@ -282,7 +282,7 @@ def max_recovery_factor(S_inj_r, S_disp_r):
     return float((1.0 - float(S_disp_r) - float(S_inj_r)) / denom)
 
 
-def run_monte_carlo(inp, samples, on_sample=None):
+def run_monte_carlo(inp, samples, on_sample=None, t_obs=None):
     """
     Run the forward simulator once per sample.
 
@@ -295,15 +295,18 @@ def run_monte_carlo(inp, samples, on_sample=None):
         bt_pvi        breakthrough PVI per sample, NaN if none
         rf_final      recovery factor at the last time per sample
         params        list of the parameter dicts that ran
+        dp_obs        (n_ok, len(t_obs)) dP at the times t_obs, from
+                      the per-step record (only when t_obs is given)
         n_failed      how many samples raised
         forward_time_s  mean wall time per forward call
     """
-    from utils.twophase_solver import run_forward
+    from utils.twophase_solver import run_forward, dp_at
 
     S_inj_r = inp["S_inj_r"]
     t_grid = None
     x_cm = None
     dp_rows, prof_rows, bt_t, bt_p, rf, ok_params = [], [], [], [], [], []
+    obs_rows = []
     n_failed = 0
     t_start = time.perf_counter()
 
@@ -337,6 +340,8 @@ def run_monte_carlo(inp, samples, on_sample=None):
             ]).T
 
         dp_rows.append(d)
+        if t_obs is not None:
+            obs_rows.append(dp_at(res, t_obs))
         prof_rows.append(prof)
         bt_t.append(np.nan if res["BT_time_min"] is None
                     else float(res["BT_time_min"]))
@@ -351,6 +356,7 @@ def run_monte_carlo(inp, samples, on_sample=None):
     return {
         "t_grid":         t_grid,
         "dp":             np.array(dp_rows) if n_ok else np.empty((0, 0)),
+        "dp_obs":         (np.array(obs_rows) if obs_rows else None),
         "x_cm":           x_cm,
         "profiles":       np.array(prof_rows) if n_ok else np.empty((0, 0, 0)),
         "bt_time":        np.array(bt_t, dtype=float),

@@ -73,11 +73,16 @@ def _import_run_forward():
     return run_forward
 
 
+def _dp_at(res, measured_t):
+    from utils.twophase_solver import dp_at
+    return dp_at(res, measured_t)
+
+
 def _sim_dp_at_times(tp_inputs, measured_t):
     """Run one forward simulation and interpolate ΔP at measured times."""
     run_forward = _import_run_forward()
     res = run_forward(tp_inputs)
-    sim_dp = np.interp(measured_t, res["t_min"], res["dP_mbar"])
+    sim_dp = _dp_at(res, measured_t)
     return sim_dp, res
 
 
@@ -403,8 +408,7 @@ def fit_kr(tp_inputs,
         )
         run_forward = _import_run_forward()
         final_results = run_forward(new_inputs)
-        sim_dp = np.interp(measured_t, final_results["t_min"],
-                           final_results["dP_mbar"])
+        sim_dp = _dp_at(final_results, measured_t)
         return {
             "fitted_params": _params_dict(param_names, params_final),
             "sse":            _sse(sim_dp, measured_dp),
@@ -446,8 +450,7 @@ def fit_kr(tp_inputs,
     )
     run_forward = _import_run_forward()
     final_results = run_forward(new_inputs)
-    final_sim_dp = np.interp(measured_t, final_results["t_min"],
-                             final_results["dP_mbar"])
+    final_sim_dp = _dp_at(final_results, measured_t)
     final_sse = _sse(final_sim_dp, measured_dp)
 
     return {

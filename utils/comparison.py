@@ -101,11 +101,12 @@ def generate_synthetic_data(inp, n_points=60, noise_pct=1.0, seed=0):
     t_full = np.asarray(res["t_min"], dtype=float)
     dp_full = np.asarray(res["dP_mbar"], dtype=float)
 
-    idx = np.unique(
-        np.linspace(0, len(t_full) - 1, int(n_points)).astype(int)
-    )
-    t_min = t_full[idx]
-    dp_clean = dp_full[idx]
+    # Evenly spaced measurement times, like a logger sampling at a
+    # fixed rate. Values come from the per-step pressure record, so
+    # n_points is honoured exactly however few snapshots are saved.
+    from utils.twophase_solver import dp_at
+    t_min = np.linspace(t_full[0], t_full[-1], int(n_points))
+    dp_clean = dp_at(res, t_min)
 
     sigma = float(noise_pct) / 100.0 * float(np.nanmax(dp_full))
     rng = np.random.default_rng(int(seed))

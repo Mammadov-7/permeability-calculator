@@ -76,11 +76,14 @@ def map_params(result):
     return params
 
 
-def _single_curve(inp, params):
+def _single_run(inp, params):
     from utils.twophase_solver import run_forward
     run = copy.deepcopy(inp)
     run["kr"]["params"] = dict(params)
-    res = run_forward(run)
+    return run_forward(run)
+
+
+def _curve(res):
     return (np.asarray(res["t_min"], dtype=float),
             np.asarray(res["dP_mbar"], dtype=float))
 
@@ -108,7 +111,8 @@ def posterior_prediction(result, n_draws=DEFAULT_DRAWS, seed=0,
     """
     prob = result["problem"]
     params, sigmas = _draws(result, n_draws, seed)
-    mc = run_monte_carlo(prob.inp, params, on_sample=on_sample)
+    mc = run_monte_carlo(prob.inp, params, on_sample=on_sample,
+                         t_obs=prob.t_all)
     if mc["dp"].size == 0:
         raise RuntimeError("Every forward run failed.")
     ok = [i for i, p in enumerate(params) if p in mc["params"]]
@@ -121,7 +125,7 @@ def posterior_prediction(result, n_draws=DEFAULT_DRAWS, seed=0,
     noisy = model + sig[:, None] * rng.standard_normal(model.shape)
 
     t_obs, y_obs = prob.t_all, prob.dp_all
-    model_obs = np.vstack([np.interp(t_obs, t_grid, r) for r in model])
+    model_obs = mc["dp_obs"]                                  # (K, n_obs)
     pred_obs = model_obs + sig[:, None] * rng.standard_normal(
         model_obs.shape)
 
@@ -136,15 +140,19 @@ def posterior_prediction(result, n_draws=DEFAULT_DRAWS, seed=0,
     }
 
     # Best fit (MAP) and, for synthetic data, the truth.
+    map_obs = None
     try:
-        out["map_curve"] = _single_curve(prob.inp, map_params(result))
+        map_res = _single_run(prob.inp, map_params(result))
+        out["map_curve"] = _curve(map_res)
+        from utils.twophase_solver import dp_at
+        map_obs = dp_at(map_res, t_obs)
     except Exception:
         out["map_curve"] = None
     out["truth_curve"] = None
     if prob.truth_params:
         try:
-            out["truth_curve"] = _single_curve(
-                prob.inp, {**prob.fixed, **prob.truth_params})
+            out["truth_curve"] = _curve(_single_run(
+                prob.inp, {**prob.fixed, **prob.truth_params}))
         except Exception:
             pass
 
@@ -154,8 +162,7 @@ def posterior_prediction(result, n_draws=DEFAULT_DRAWS, seed=0,
     inside = (y_obs >= lo) & (y_obs <= hi)
     crps = np.array([crps_ensemble(pred_obs[:, j], y_obs[j])
                      for j in range(y_obs.size)])
-    map_abs = (np.abs(np.interp(t_obs, *out["map_curve"]) - y_obs)
-               if out["map_curve"] is not None
+    map_abs = (np.abs(map_obs - y_obs) if map_obs is not None
                else np.full(y_obs.size, np.nan))
 
     def _score(mask):

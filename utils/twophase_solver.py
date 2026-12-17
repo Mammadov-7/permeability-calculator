@@ -121,7 +121,13 @@ def run_forward(tp_inputs,
     -------
     dict with keys: x_cm, t_min, dP_mbar, PVI, S_inj_profiles,
     BT_PVI, BT_time_min, N, dx_cm, PV_ml, u_t_m_s, n_steps,
-    process_type.
+    process_type, t_dense_min, dP_dense_mbar.
+
+    t_min / dP_mbar / S_inj_profiles are the n_snapshots saved states,
+    used for charts and profiles. t_dense_min / dP_dense_mbar hold the
+    pressure drop at every time step (one number per step, cheap); use
+    dp_at() to compare the simulation with measured data, so the
+    comparison does not depend on how often snapshots are saved.
     """
 
     # -- 1. Unpack and SI-convert -------------------------------------------
@@ -215,6 +221,7 @@ def run_forward(tp_inputs,
 
     _record(0.0, S)
     next_snap = 1
+    dense_t, dense_dP = [], []
     bt_PVI, bt_time = None, None
 
     # -- 5. Time loop -------------------------------------------------------
@@ -226,6 +233,10 @@ def run_forward(tp_inputs,
 
         l_i, l_d, l_t = mobilities(S)
         f             = np.where(l_t > 0.0, l_i / l_t, 0.0)
+        # Pressure drop of the current state, recorded every step.
+        dense_t.append(t)
+        dense_dP.append(float(np.sum(u_t * dx / (k * np.maximum(l_t, 1e-30))))
+                        * PA_TO_MBAR)
 
         # Advective flux at faces (upwind, rightward flow)
         f_face       = np.empty(N + 1)
@@ -293,7 +304,12 @@ def run_forward(tp_inputs,
             f"shorter t_total, or disable Pc."
         )
 
+    dense_t.append(t)
+    dense_dP.append(_dP_Pa(S) * PA_TO_MBAR)
+
     return {
+        "t_dense_min":    np.array(dense_t) * S_TO_MIN,
+        "dP_dense_mbar":  np.array(dense_dP),
         "x_cm":           x_centers_m / CM_TO_M,
         "t_min":          np.array(rec_t) * S_TO_MIN,
         "dP_mbar":        np.array(rec_dP),
@@ -308,3 +324,15 @@ def run_forward(tp_inputs,
         "n_steps":        step + 1,
         "process_type":   process_type,
     }
+
+
+def dp_at(res, t_min):
+    """
+    Simulated pressure drop [mbar] at the times t_min [min], from the
+    per-step record when it exists (falls back to the snapshots for
+    results made before it was added). Every comparison with measured
+    data goes through here.
+    """
+    if "t_dense_min" in res:
+        return np.interp(t_min, res["t_dense_min"], res["dP_dense_mbar"])
+    return np.interp(t_min, res["t_min"], res["dP_mbar"])

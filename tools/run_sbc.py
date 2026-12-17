@@ -109,7 +109,7 @@ def default_inputs():
 
 def simulate(inp, sim_id):
     """Truth from the prior and one noisy dataset; seeded by sim_id."""
-    from utils.twophase_solver import run_forward
+    from utils.twophase_solver import run_forward, dp_at
 
     rng = np.random.default_rng(1000 + int(sim_id))
     truth = {n: float(rng.uniform(*PRIOR[n])) for n in PARAMS}
@@ -117,10 +117,9 @@ def simulate(inp, sim_id):
     run["kr"]["params"] = dict(truth)
     res = run_forward(run)
     t_full = np.asarray(res["t_min"], dtype=float)
-    dp_full = np.asarray(res["dP_mbar"], dtype=float)
-    idx = np.unique(np.linspace(0, len(t_full) - 1, N_POINTS).astype(int))
-    dp = dp_full[idx] + rng.normal(0.0, SIGMA_MBAR, size=idx.size)
-    return truth, t_full[idx], dp
+    t = np.linspace(t_full[0], t_full[-1], N_POINTS)
+    dp = dp_at(res, t) + rng.normal(0.0, SIGMA_MBAR, size=t.size)
+    return truth, t, dp
 
 
 def done_ids(path):

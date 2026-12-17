@@ -225,11 +225,11 @@ class PosteriorProblem:
 
     def sse(self, params):
         """Sum of squared dP residuals, computed exactly as fit_kr does."""
-        from utils.twophase_solver import run_forward
+        from utils.twophase_solver import run_forward, dp_at
         run_inputs = copy.deepcopy(self.inp)
         run_inputs["kr"]["params"] = dict(params)
         res = run_forward(run_inputs)
-        sim = np.interp(self.t, res["t_min"], res["dP_mbar"])
+        sim = dp_at(res, self.t)
         return float(np.sum((sim - self.dp) ** 2))
 
     def log_prob(self, theta):

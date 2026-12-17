@@ -169,6 +169,9 @@ if use_synthetic:
         )
         n_points = st.number_input(
             "Measurement points", 10, 400, 60, 10, key="cmp_npoints",
+            help="Evenly spaced over the run, like a logger sampling at "
+                 "a fixed rate. 240 points over 60 min is one reading "
+                 "every 15 s.",
         )
     with c2:
         guess_offset_pct = st.number_input(
