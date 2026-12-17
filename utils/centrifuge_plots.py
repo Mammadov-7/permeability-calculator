@@ -102,3 +102,47 @@ def build_profile_chart(res, eq_profiles):
                            font=dict(color=COLOR_AXIS, family="Courier New",
                                      size=11))
     return fig
+
+
+def build_pc_interpretation_chart(pc1, sw_avg, inlet, fit_curve=None,
+                                  true_curve=None):
+    """
+    Pc against S_w: the measured averages, the inlet saturations from
+    each closed-form method (dict name -> array), the fitted model curve
+    and, for simulated data, the true curve.
+    """
+    sym = {"Hassler-Brunner": ("#FB923C", "diamond"),
+           "Forbes": ("#6366F1", "square")}
+    traces = []
+    if true_curve is not None:
+        traces.append(go.Scatter(
+            x=true_curve[0], y=true_curve[1], mode="lines",
+            line=dict(color=COLOR_REF, width=1.6, dash="dash"),
+            name="true Pc curve (simulation input)"))
+    if fit_curve is not None:
+        traces.append(go.Scatter(
+            x=fit_curve[0], y=fit_curve[1], mode="lines",
+            line=dict(color=COLOR_INJ, width=2.6), name="model fit"))
+    traces.append(go.Scatter(
+        x=sw_avg, y=pc1, mode="markers",
+        marker=dict(color="#9CA3AF", size=9, symbol="circle-open",
+                    line=dict(width=2)),
+        name="average S_w (raw, uncorrected)"))
+    for name, s in inlet.items():
+        c, m = sym.get(name, (COLOR_AXIS, "circle"))
+        traces.append(go.Scatter(
+            x=s, y=pc1, mode="markers", marker=dict(color=c, size=8,
+                                                     symbol=m),
+            name=f"inlet S_w, {name}",
+            hovertemplate="S_w=%{x:.4f}<br>Pc=%{y:.1f} mbar<extra></extra>"))
+    fig = go.Figure(traces)
+    pos = np.asarray(pc1)[np.asarray(pc1) > 0]
+    y_lo = float(pos.min()) / 2.0 if pos.size else 1.0
+    y_hi = float(pos.max()) * 2.0 if pos.size else 1e4
+    _apply_layout(fig, "Wetting saturation S_w  [-]",
+                  "Capillary pressure Pc  [mbar]", (0.0, 1.02),
+                  (y_lo, y_hi), "Capillary pressure curve from the "
+                  "centrifuge", showlegend=True, y_log=True, height=470)
+    fig.update_layout(legend=dict(x=0.98, y=0.98, xanchor="right",
+                                  yanchor="top"))
+    return fig

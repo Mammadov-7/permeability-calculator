@@ -31,7 +31,11 @@ from utils.centrifuge_solver import (
     production_at,
 )
 from utils.centrifuge_plots import build_production_chart, \
-    build_profile_chart
+    build_profile_chart, build_pc_interpretation_chart
+from utils.centrifuge_pc import (
+    METHODS, average_to_inlet, points_from_production, fit_pc_model,
+    pc_curve, true_inlet_saturation, forbes_factor,
+)
 
 st.set_page_config(
     page_title="CoreFlood Lab — Centrifuge",
@@ -249,85 +253,235 @@ if not [p for p in problems if "denser" in p or "radius" in p]:
 for p in problems:
     st.markdown(f'<div class="warn-box">{p}</div>', unsafe_allow_html=True)
 
-# -- Run -----------------------------------------------------------------------
-run = st.button("▶  Run centrifuge simulation", type="primary",
-                key="cf_run", disabled=bool(check_inputs(cf_inputs)))
+# -- Run, or interpret -------------------------------------------------------
+tab_sim, tab_pc = st.tabs(["Simulate the experiment",
+                           "Capillary pressure from equilibrium data"])
 
 fingerprint = json.dumps(cf_inputs, sort_keys=True, default=str)
 saved = st.session_state.get("cf_result")
-res = saved[1] if (saved and saved[0] == fingerprint and not run) else None
-if run:
-    with st.spinner("Spinning the core…"):
-        import time
-        t0 = time.perf_counter()
-        try:
-            res = run_centrifuge(cf_inputs)
-            res["wall_s"] = time.perf_counter() - t0
-            st.session_state["cf_result"] = (fingerprint, res)
-        except Exception as e:
-            res = None
-            st.error(f"The simulation failed: {e}")
+res = saved[1] if (saved and saved[0] == fingerprint) else None
 
-if res is None:
-    if saved and saved[0] != fingerprint:
+
+def show_simulation(res):
+    # -- Results -------------------------------------------------------------------
+    st.markdown('<div class="section-label">▌ RESULTS</div>',
+                unsafe_allow_html=True)
+    last = res["steps"][-1]
+    st.markdown(
+        f'<div class="metric-card"><b>Produced:</b> <code>'
+        f'{last["prod_sim_ml"]:.3f}</code> ml of <code>{res["PV_ml"]:.2f}'
+        f'</code> ml pore volume · <b>final average S<sub>w</sub>:</b> <code>'
+        f'{last["Sw_avg_sim"]:.4f}</code> · <b>run time:</b> <code>'
+        f'{res["wall_s"]:.2f} s</code> · {res["n_steps"]} time steps<br>'
+        f'<span style="color:#6B7785">Volume balance (outflow minus '
+        f'saturation change): {res["mass_balance_ml"]:.1e} ml</span></div>',
+        unsafe_allow_html=True)
+
+    show_chart(build_production_chart(res), height=460)
+    st.caption("Dashed red: the volume each speed would produce at full "
+               "equilibrium, from the Pc curve alone. The simulated curve "
+               "approaches it if the step is long enough.")
+
+    st.markdown('<div class="section-label">▌ EQUILIBRIUM CHECK</div>',
+                unsafe_allow_html=True)
+    rows = []
+    for s in res["steps"]:
+        t_end, h = s["t_end_h"], s["hours"]
+        tail = float(production_at(res, t_end)
+                     - production_at(res, t_end - 0.1 * h))
+        rows.append({
+            "Speed [rpm]": s["rpm"],
+            "Pc at inner face [mbar]": s["pc_inlet_mbar"],
+            "Average S_w, simulated": s["Sw_avg_sim"],
+            "Average S_w, equilibrium": s["Sw_avg_eq"],
+            "Difference": s["Sw_avg_sim"] - s["Sw_avg_eq"],
+            "Still to come [ml]": s["prod_eq_ml"] - s["prod_sim_ml"],
+            "Rate at end of step [ml/h]": max(tail, 0.0) / (0.1 * h),
+        })
+    st.dataframe(pd.DataFrame(rows), hide_index=True,
+                 column_config={c: st.column_config.NumberColumn(format="%.4g")
+                                for c in rows[0]})
+    st.caption("At equilibrium the saturation depends only on the Pc curve, "
+               "not on kr or viscosities, so the simulated and analytical "
+               "averages agree once production has stopped; what is left is "
+               "grid error, which shrinks with more cells. Near the residual "
+               "saturation the wetting phase barely flows, so the last part "
+               "comes out very slowly: the rate can look negligible while "
+               "'Still to come' is not. Laboratories stop each speed on a "
+               "rate threshold, so measured equilibrium volumes carry this "
+               "shortfall.")
+
+    eq_profiles = [equilibrium_profile(cf_inputs, s["rpm"])[:2]
+                   for s in res["steps"]]
+    show_chart(build_profile_chart(res, eq_profiles), height=490)
+
+    csv = pd.DataFrame({"time_h": res["t_h"], "speed_rpm": res["rpm_t"],
+                        "produced_ml": res["prod_ml"], "Sw_avg": res["Sw_avg"]})
+    st.download_button("⬇  Download production record (.csv)",
+                       data=csv.to_csv(index=False).encode("utf-8"),
+                       file_name="centrifuge_production.csv", mime="text/csv",
+                       key="cf_dl")
+
+def show_pc_interpretation(res):
+    st.markdown(
+        '<div class="info-box">Each speed gives the capillary pressure at '
+        'the inner face exactly, Pc₁ = ½·Δρ·ω²·(r₂² − r₁²), but only the '
+        '<b>average</b> saturation of the plug. The Pc curve needs the '
+        'saturation <b>at the inner face</b>. Three standard ways to get '
+        'it: the Hassler–Brunner (1945) and Forbes (1994) formulas, which '
+        'correct the average with its slope, and a model fit that '
+        'reproduces every measured average through the exact '
+        'equilibrium integral.</div>', unsafe_allow_html=True)
+
+    src = st.radio("Data", ["Simulated run (end of each speed)",
+                            "Measured data"],
+                   key="pcx_src", horizontal=True)
+    rho_w, rho_n = disp["density_kg_m3"], inj["density_kg_m3"]
+    sw_init = 1.0 - tp_inputs["S_inj_r"]
+    truth_cf = None
+    if src.startswith("Simulated"):
+        if res is None:
+            st.caption("Run the simulation in the other tab first, or "
+                       "choose measured data.")
+            return
+        rpm = np.array([s["rpm"] for s in res["steps"]])
+        prod = np.array([s["prod_sim_ml"] for s in res["steps"]])
+        noise = st.number_input(
+            "Reading error on each produced volume [ml]", 0.0, 1.0, 0.0,
+            0.01, key="pcx_noise", format="%.3f",
+            help="Standard deviation of Gaussian noise added to each "
+                 "simulated volume, like a camera reading. 0 uses the "
+                 "simulated volumes as they are.")
+        if noise > 0:
+            prod = prod + np.random.default_rng(0).normal(0, noise,
+                                                          prod.size)
+        truth_cf = cf_inputs
+        st.caption("Volumes at the end of each speed of the simulation. "
+                   "Where a speed had not reached equilibrium, the "
+                   "interpretation inherits that shortfall, as it would "
+                   "in the laboratory.")
+    else:
+        start = pd.DataFrame({
+            "Speed [rpm]": [s["rpm"] for s in schedule],
+            "Produced [ml]": ([s["prod_sim_ml"] for s in res["steps"]]
+                              if res is not None
+                              and len(res["steps"]) == len(schedule)
+                              else [np.nan] * len(schedule)),
+        })
+        st.caption("Cumulative produced volume at the end of each speed "
+                   "(equilibrium). The plug geometry, densities and "
+                   "initial saturation come from the sections above.")
+        df = st.data_editor(start, num_rows="dynamic", key="pcx_table",
+                            hide_index=True).dropna()
+        rpm = df["Speed [rpm]"].to_numpy(float)
+        prod = df["Produced [ml]"].to_numpy(float)
+
+    order = np.argsort(rpm)
+    rpm, prod = rpm[order], prod[order]
+    if rpm.size < 3:
+        st.caption("At least three speeds are needed.")
+        return
+    pc1, sw_avg = points_from_production(rpm, prod, PV_ml, sw_init,
+                                         r1_cm, r2_cm, rho_w, rho_n)
+
+    c1, c2 = st.columns(2)
+    with c1:
+        fit_model = st.selectbox("Model to fit", pc_choices,
+                                 index=pc_choices.index(pc_model),
+                                 key="pcx_model")
+    with c2:
+        fit_swr = st.checkbox(
+            "Fit the irreducible saturation S_wr too", value=True,
+            key="pcx_swr",
+            help="The centrifuge is the usual source of S_wr, so it is "
+                 "normally fitted. Untick to keep the Two-Phase value.")
+
+    key = json.dumps([rpm.tolist(), prod.tolist(), fit_model, fit_swr,
+                      r1_cm, r2_cm, PV_ml, rho_w, rho_n, sw_init,
+                      truth_cf is not None and fingerprint],
+                     default=str)
+    stored = st.session_state.get("pcx_result")
+    out = stored[1] if stored and stored[0] == key else None
+    if st.button("▶  Interpret capillary pressure", type="primary",
+                 key="pcx_run"):
+        with st.spinner("Fitting…"):
+            inlet = {m: average_to_inlet(pc1, sw_avg, r1_cm, r2_cm, m)
+                     for m in METHODS}
+            fit = fit_pc_model(cf_inputs, rpm, sw_avg, fit_model,
+                               fit_swr=fit_swr)
+            out = {"inlet": inlet, "fit": fit}
+            st.session_state["pcx_result"] = (key, out)
+    if out is None:
+        return
+
+    fit, inlet = out["fit"], out["inlet"]
+    if not fit.get("success", False) and "params" not in fit:
+        st.error(f"The model fit failed: {fit.get('message')}")
+        return
+    p_txt = ", ".join(f"<b>{n}</b>=<code>{v:.4g}</code>"
+                      for n, v in fit["params"].items())
+    truth_txt = ""
+    if truth_cf is not None:
+        tp_ = truth_cf["pc"]["params"]
+        truth_txt = (f'<br><span style="color:#6B7785">Simulation input: '
+                     f'{truth_cf["pc"]["model"]}, ' + ", ".join(
+                         f"{n}={v:.4g}" for n, v in tp_.items())
+                     + f', S_wr={truth_cf["S_disp_r"]:.4g}</span>')
+    st.markdown(
+        f'<div class="metric-card"><b>Model fit:</b> {fit_model} · '
+        f'{p_txt} · <b>S<sub>wr</sub></b>=<code>{fit["S_wr"]:.4f}</code> · '
+        f'RMS misfit <code>{fit["rmse"]:.4f}</code> in average '
+        f'S<sub>w</sub>{truth_txt}</div>', unsafe_allow_html=True)
+
+    s_fit = true_inlet_saturation(fit["cf"], pc1)
+    table = {"Speed [rpm]": rpm, "Pc₁ [mbar]": pc1,
+             "Average S_w": sw_avg}
+    for m in METHODS:
+        table[f"Inlet S_w, {m}"] = inlet[m]
+    table["Inlet S_w, model fit"] = s_fit
+    if truth_cf is not None:
+        s_true = true_inlet_saturation(truth_cf, pc1)
+        table["Inlet S_w, true"] = s_true
+        for m in METHODS:
+            table[f"Error, {m}"] = inlet[m] - s_true
+        table["Error, model fit"] = s_fit - s_true
+    st.dataframe(pd.DataFrame(table), hide_index=True,
+                 column_config={c: st.column_config.NumberColumn(
+                     format="%.4g") for c in table})
+
+    show_chart(build_pc_interpretation_chart(
+        pc1, sw_avg, inlet, fit_curve=pc_curve(fit["cf"]),
+        true_curve=pc_curve(truth_cf) if truth_cf is not None else None),
+        height=500)
+    st.caption(
+        f"Hassler–Brunner assumes the core is short next to its distance "
+        f"from the axis; here r₁/r₂ = {r1_cm / r2_cm:.3f}, so it reads too "
+        f"low. Forbes scales the same slope term by "
+        f"{forbes_factor(r1_cm, r2_cm):.3f}, which is exact when S_w is "
+        f"linear in Pc over the plug. Both need the slope of the data, so "
+        f"they are rough near the entry pressure and with few speeds "
+        f"(laboratories use 10–15). The model fit needs no slope but "
+        f"forces the curve into the model's shape.")
+
+
+with tab_sim:
+    run = st.button("▶  Run centrifuge simulation", type="primary",
+                    key="cf_run", disabled=bool(check_inputs(cf_inputs)))
+    if run:
+        with st.spinner("Spinning the core…"):
+            import time
+            t0 = time.perf_counter()
+            try:
+                res = run_centrifuge(cf_inputs)
+                res["wall_s"] = time.perf_counter() - t0
+                st.session_state["cf_result"] = (fingerprint, res)
+            except Exception as e:
+                res = None
+                st.error(f"The simulation failed: {e}")
+    if res is not None:
+        show_simulation(res)
+    elif saved and saved[0] != fingerprint:
         st.caption("Inputs changed since the last run. Press Run to update.")
-    st.stop()
 
-# -- Results -------------------------------------------------------------------
-st.markdown('<div class="section-label">▌ RESULTS</div>',
-            unsafe_allow_html=True)
-last = res["steps"][-1]
-st.markdown(
-    f'<div class="metric-card"><b>Produced:</b> <code>'
-    f'{last["prod_sim_ml"]:.3f}</code> ml of <code>{res["PV_ml"]:.2f}'
-    f'</code> ml pore volume · <b>final average S<sub>w</sub>:</b> <code>'
-    f'{last["Sw_avg_sim"]:.4f}</code> · <b>run time:</b> <code>'
-    f'{res["wall_s"]:.2f} s</code> · {res["n_steps"]} time steps<br>'
-    f'<span style="color:#6B7785">Volume balance (outflow minus '
-    f'saturation change): {res["mass_balance_ml"]:.1e} ml</span></div>',
-    unsafe_allow_html=True)
-
-show_chart(build_production_chart(res), height=460)
-st.caption("Dashed red: the volume each speed would produce at full "
-           "equilibrium, from the Pc curve alone. The simulated curve "
-           "approaches it if the step is long enough.")
-
-st.markdown('<div class="section-label">▌ EQUILIBRIUM CHECK</div>',
-            unsafe_allow_html=True)
-rows = []
-for s in res["steps"]:
-    t_end, h = s["t_end_h"], s["hours"]
-    tail = float(production_at(res, t_end)
-                 - production_at(res, t_end - 0.1 * h))
-    rows.append({
-        "Speed [rpm]": s["rpm"],
-        "Pc at inner face [mbar]": s["pc_inlet_mbar"],
-        "Average S_w, simulated": s["Sw_avg_sim"],
-        "Average S_w, equilibrium": s["Sw_avg_eq"],
-        "Difference": s["Sw_avg_sim"] - s["Sw_avg_eq"],
-        "Still to come [ml]": s["prod_eq_ml"] - s["prod_sim_ml"],
-        "Rate at end of step [ml/h]": max(tail, 0.0) / (0.1 * h),
-    })
-st.dataframe(pd.DataFrame(rows), hide_index=True,
-             column_config={c: st.column_config.NumberColumn(format="%.4g")
-                            for c in rows[0]})
-st.caption("At equilibrium the saturation depends only on the Pc curve, "
-           "not on kr or viscosities, so the simulated and analytical "
-           "averages agree once production has stopped; what is left is "
-           "grid error, which shrinks with more cells. Near the residual "
-           "saturation the wetting phase barely flows, so the last part "
-           "comes out very slowly: the rate can look negligible while "
-           "'Still to come' is not. Laboratories stop each speed on a "
-           "rate threshold, so measured equilibrium volumes carry this "
-           "shortfall.")
-
-eq_profiles = [equilibrium_profile(cf_inputs, s["rpm"])[:2]
-               for s in res["steps"]]
-show_chart(build_profile_chart(res, eq_profiles), height=490)
-
-csv = pd.DataFrame({"time_h": res["t_h"], "speed_rpm": res["rpm_t"],
-                    "produced_ml": res["prod_ml"], "Sw_avg": res["Sw_avg"]})
-st.download_button("⬇  Download production record (.csv)",
-                   data=csv.to_csv(index=False).encode("utf-8"),
-                   file_name="centrifuge_production.csv", mime="text/csv",
-                   key="cf_dl")
+with tab_pc:
+    show_pc_interpretation(res)
