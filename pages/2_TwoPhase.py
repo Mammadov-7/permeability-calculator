@@ -564,6 +564,7 @@ try:
     _T_K = convert_temperature(T_val, T_unit)
 except ValueError:
     _T_K = None
+_diss = None
 if _T_K is not None and _T_K > 0 and p_back_bar > 0:
     _fc_rows, _fc_warnings = fluid_check(
         [("injected", injected), ("displaced", displaced)],
@@ -583,7 +584,8 @@ if _T_K is not None and _T_K > 0 and p_back_bar > 0:
             f"A warning appears when a library viscosity is more than "
             f"10% off."
         )
-    show_solubility(injected, displaced, p_back_bar, _T_K)
+    _diss = show_solubility(injected, displaced, p_back_bar, _T_K,
+                            process_type)
 
 # ── Numerical ───────────────────────────────────────────────────────────────
 st.markdown('<div class="section-label">▌ NUMERICAL</div>',
@@ -615,6 +617,8 @@ st.session_state["tp_inputs"] = {
     "operating": {"q_ml_min": q_ml_min, "P_back_bar": p_back_bar,
                   "t_total_min": t_total_min},
     "numerical": {"N_cells": int(n_cells)},
+    "dissolution": (_diss if _diss and _diss.get("enabled")
+                    else {"enabled": False}),
 }
 cur_hash = _inputs_hash(st.session_state["tp_inputs"])
 
@@ -757,6 +761,17 @@ with tab_fwd:
             if bt_pvi is not None
             else '<code>no breakthrough in t_total</code>'
         )
+        diss_line = ""
+        _dblk = st.session_state["tp_inputs"].get("dissolution") or {}
+        if results.get("dissolution") and _dblk.get("rho_gas_mol_m3"):
+            _inj = (results["PVI"][-1] * results["PV_ml"] * 1e-6
+                    * _dblk["rho_gas_mol_m3"])
+            _dis = float(results["dissolved_mol"][-1])
+            diss_line = (
+                f'<br><b>Dissolved:</b> <code>{_dis * 1e3:.4g} mmol</code> '
+                f'of <code>{_inj * 1e3:.4g} mmol</code> injected '
+                f'(<code>{100 * _dis / _inj:.2f}%</code>)'
+                if _inj > 0 else "")
         st.markdown(
             f'<div class="metric-card">'
             f'<b>Run:</b> PV=<code>{results["PV_ml"]:.2f} ml</code>, '
@@ -764,7 +779,7 @@ with tab_fwd:
             f'steps=<code>{results["n_steps"]}</code><br>'
             f'<b>BT:</b> {bt_line}<br>'
             f'<b>ΔP:</b> initial=<code>{dp_init:.2f} mbar</code>, '
-            f'final=<code>{dp_end:.2f} mbar</code>'
+            f'final=<code>{dp_end:.2f} mbar</code>{diss_line}'
             f'</div>',
             unsafe_allow_html=True,
         )

@@ -158,6 +158,22 @@ def run_forward(tp_inputs,
 
     q   = op["q_ml_min"] * ML_MIN_TO_M3_S     # [m^3/s]
     u_t = q / A                               # [m/s]
+
+    # Dissolution of the injected gas in the brine (black-oil "dissolved
+    # gas in water", as OPM Flow's DISGASW): two components, instant
+    # local equilibrium, solubility c_sat [mol per m^3 brine] and gas
+    # molar density rho_g [mol per m^3 gas] at back-pressure and
+    # temperature, so uniform along the core. Drainage only.
+    diss = tp_inputs.get("dissolution") or {}
+    diss_on = bool(diss.get("enabled"))
+    if diss_on:
+        if process_type != "drainage":
+            raise ValueError("Dissolution is available for drainage "
+                             "(gas displacing brine) only.")
+        c_sat = float(diss["c_sat_mol_m3"])
+        rho_g = float(diss["rho_gas_mol_m3"])
+        if not (c_sat >= 0.0 and rho_g > c_sat):
+            raise ValueError("Dissolution needs 0 <= c_sat < rho_gas.")
     t_total = op["t_total_min"] * 60.0        # [s]
 
     S_inj_r  = tp_inputs["S_inj_r"]
@@ -205,19 +221,24 @@ def run_forward(tp_inputs,
 
     # -- 4. Initial condition -----------------------------------------------
     S = np.full(N, S_inj_r, dtype=float)
+    c = np.zeros(N)                    # dissolved gas [mol / m^3 brine]
+    u_cell = np.full(N, u_t)           # total velocity at cell centres
+    dissolved_mol = 0.0                # per unit area [mol / m^2]
 
     snap_times = np.linspace(0.0, t_total, n_snapshots)
-    rec_t, rec_dP, rec_PVI, rec_S = [], [], [], []
+    rec_t, rec_dP, rec_PVI, rec_S, rec_c, rec_diss = [], [], [], [], [], []
 
     def _dP_Pa(S_arr):
         _, _, l_t = mobilities(S_arr)
-        return float(np.sum(u_t * dx / (k * np.maximum(l_t, 1e-30))))
+        return float(np.sum(u_cell * dx / (k * np.maximum(l_t, 1e-30))))
 
     def _record(t_now, S_arr):
         rec_t.append(t_now)
         rec_dP.append(_dP_Pa(S_arr) * PA_TO_MBAR)
         rec_PVI.append(u_t * A * t_now / PV)
         rec_S.append(S_arr.copy())
+        rec_c.append(c.copy())
+        rec_diss.append(dissolved_mol * A)
 
     _record(0.0, S)
     next_snap = 1
@@ -235,14 +256,15 @@ def run_forward(tp_inputs,
         f             = np.where(l_t > 0.0, l_i / l_t, 0.0)
         # Pressure drop of the current state, recorded every step.
         dense_t.append(t)
-        dense_dP.append(float(np.sum(u_t * dx / (k * np.maximum(l_t, 1e-30))))
+        dense_dP.append(float(np.sum(u_cell * dx
+                                     / (k * np.maximum(l_t, 1e-30))))
                         * PA_TO_MBAR)
 
         # Advective flux at faces (upwind, rightward flow)
         f_face       = np.empty(N + 1)
         f_face[0]    = 1.0                    # inlet ghost: pure injected
         f_face[1:]   = f                      # upwind = cell to the left
-        u_inj_face   = u_t * f_face
+        cap_face     = np.zeros(N + 1)
 
         # Capillary flux at faces
         if pc_enabled:
@@ -259,7 +281,7 @@ def run_forward(tp_inputs,
             # pc_sign = -1 for drainage (injected is non-wetting),
             # pc_sign = +1 for imbibition (injected is wetting). See
             # module docstring for the derivation.
-            u_inj_face        += pc_sign * k * M_face * dPc_dx_face
+            cap_face          = pc_sign * k * M_face * dPc_dx_face
 
         # Time step from CFL
         dt_adv = cfl_safety * phi * dx / (u_t * dfdS_max)
@@ -275,9 +297,44 @@ def run_forward(tp_inputs,
         if dt <= 1e-18:
             break
 
-        # Explicit saturation update
-        S = S - (dt / (phi * dx)) * (u_inj_face[1:] - u_inj_face[:-1])
+        # Total velocity at faces. Without dissolution it is u_t
+        # everywhere. With it, gas reaching brine that is below
+        # saturation (a cell with no free gas yet) dissolves up to the
+        # cell's remaining capacity; that gas volume leaves the flow, so
+        # the total velocity drops by it downstream. Where free gas
+        # exists the brine is saturated and nothing dissolves.
+        u_face = np.full(N + 1, u_t)
+        d_vol = np.zeros(N)                   # dissolved gas volume rate
+        if diss_on:
+            under = c < c_sat * (1.0 - 1e-12)
+            for i in np.nonzero(under)[0]:
+                # gas available this step: arriving + free gas present
+                g_in = max(f_face[i] * u_face[i] + cap_face[i], 0.0)
+                g_av = g_in + (S[i] - S_inj_r) * phi * dx / dt
+                if g_av <= 0.0:
+                    continue
+                cap = phi * dx * (1.0 - S[i]) * (c_sat - c[i]) / dt
+                d = min(g_av * rho_g, cap) / rho_g
+                d_vol[i] = d
+                u_face[i + 1:] -= d
+        u_inj_face = f_face * u_face + cap_face
+        u_w_face = u_face - u_inj_face
+
+        # Explicit updates: free gas, then dissolved gas
+        S_old = S
+        S = S - (dt / (phi * dx)) * (u_inj_face[1:] - u_inj_face[:-1]
+                                    + d_vol)
         np.clip(S, S_inj_r, 1.0 - S_disp_r, out=S)
+        if diss_on:
+            c_up = np.concatenate(([0.0], c))          # water upwind
+            w_flux = u_w_face * c_up                   # mol / (m^2 s)
+            moles = (c * (1.0 - S_old) * phi * dx
+                     - dt * (w_flux[1:] - w_flux[:-1])
+                     + dt * d_vol * rho_g)
+            c = np.clip(moles / (phi * dx * np.maximum(1.0 - S, 1e-12)),
+                        0.0, c_sat)
+            dissolved_mol += float(np.sum(d_vol)) * rho_g * dt
+            u_cell = 0.5 * (u_face[:-1] + u_face[1:])
         t += dt
 
         # Breakthrough detection at every time step (not tied to
@@ -323,6 +380,9 @@ def run_forward(tp_inputs,
         "u_t_m_s":        u_t,
         "n_steps":        step + 1,
         "process_type":   process_type,
+        "dissolution":    diss_on,
+        "c_profiles":     np.array(rec_c),
+        "dissolved_mol":  np.array(rec_diss),
     }
 
 

@@ -1,8 +1,8 @@
 """
 Two-Phase page readout: how much of the gas dissolves in the brine at
 the run's back-pressure and temperature (Duan-type models,
-utils/solubility.py). Display only — the flow simulator does not yet
-transfer gas between the phases.
+utils/solubility.py), and the switch that lets the simulator dissolve
+the injected gas (utils/twophase_solver.py, "dissolution" block).
 """
 
 import re
@@ -41,12 +41,30 @@ def nacl_percent_from_name(name):
     return float(m.group(1)) if m else 0.0
 
 
-def show_solubility(injected, displaced, p_bar, T_K):
+def gas_molar_density(phase, p_bar, T_K):
+    """mol/m^3 of the pure gas at P, T (reference equation, else ideal)."""
+    name = phase.get("coolprop_name")
+    if name:
+        try:
+            from CoolProp.CoolProp import PropsSI
+            return float(PropsSI("Dmolar", "P", p_bar * 1e5, "T", T_K,
+                                 name))
+        except Exception:
+            pass
+    return p_bar * 1e5 / (8.314462618 * T_K)
+
+
+def show_solubility(injected, displaced, p_bar, T_K,
+                    process_type="drainage"):
+    """
+    Show the readout. Returns the solver's "dissolution" block (dict
+    with enabled, c_sat_mol_m3, rho_gas_mol_m3, gas) or None.
+    """
     pair = [(gas_key(injected), displaced), (gas_key(displaced), injected)]
     gas, water = next(((g, w) for g, w in pair if g and is_aqueous(w)),
                       (None, None))
     if gas is None:
-        return
+        return None
     model = MODELS[gas]
     with st.expander(f"Gas solubility in the brine ({gas}, Duan-type "
                      f"model)", expanded=False):
@@ -75,7 +93,7 @@ def show_solubility(injected, displaced, p_bar, T_K):
             m = model["fn"](T_K, p_bar, m_nacl)
         except Exception as e:
             st.caption(f"Could not evaluate the model: {e}")
-            return
+            return None
         x = m / (m + 2.0 * m_nacl + 1.0 / 18.01528e-3)
         rho_b = float(water.get("density_kg_m3", 1000.0))
         kg_water_per_m3 = rho_b * (1.0 - w_pct / 100.0)
@@ -112,7 +130,30 @@ def show_solubility(injected, displaced, p_bar, T_K):
         fig.update_layout(legend=dict(x=0.02, y=0.98, xanchor="left",
                                       yanchor="top"))
         show_chart(fig, height=380)
-        st.caption(
-            "Salt lowers solubility (salting-out). The flow simulator does "
-            "not move gas between the phases yet; dissolution in the "
-            "simulator is the next step.")
+        st.caption("Salt lowers solubility (salting-out).")
+
+        can = gas_key(injected) == gas and process_type == "drainage"
+        on = st.checkbox(
+            "Let the injected gas dissolve in the brine during the "
+            "simulation", value=False, key="tp_diss_on", disabled=not can,
+            help="Black-oil 'dissolved gas in brine', as in OPM Flow's "
+                 "CO2STORE (DISGASW): gas reaching brine below saturation "
+                 "dissolves at once, up to the solubility above; that gas "
+                 "volume leaves the flow. Uses the solubility and the gas "
+                 "density at back-pressure and temperature. Drainage with "
+                 "the gas injected only.")
+        if not can:
+            st.caption("Dissolution in the simulator needs drainage with "
+                       "the gas as the injected phase.")
+            return None
+        rho_g = gas_molar_density(injected, p_bar, T_K)
+        c_sat = m * kg_water_per_m3
+        if on:
+            st.caption(
+                f"In the simulation: {c_sat:.4g} mol per m³ of brine "
+                f"dissolves; the gas holds {rho_g:.4g} mol per m³. Each "
+                f"volume of brine the gas sweeps takes up "
+                f"{c_sat / rho_g:.3g} volumes of gas.")
+        return {"enabled": bool(on), "gas": gas,
+                "c_sat_mol_m3": float(c_sat),
+                "rho_gas_mol_m3": float(rho_g)}
