@@ -71,6 +71,7 @@ from utils.units import (
     convert, convert_injection_rate, convert_temperature,
 )
 from utils.fluid_check import fluid_check
+from utils.solubility_ui import show_solubility
 from utils.kr_models import KR_MODEL_CHOICES, get_model_class
 from utils.pc_models import (
     PC_MODEL_CHOICES, get_pc_model_class, pc_models_for_process,
@@ -582,6 +583,7 @@ if _T_K is not None and _T_K > 0 and p_back_bar > 0:
             f"A warning appears when a library viscosity is more than "
             f"10% off."
         )
+    show_solubility(injected, displaced, p_back_bar, _T_K)
 
 # ── Numerical ───────────────────────────────────────────────────────────────
 st.markdown('<div class="section-label">▌ NUMERICAL</div>',
