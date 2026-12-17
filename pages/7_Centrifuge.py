@@ -31,7 +31,12 @@ from utils.centrifuge_solver import (
     production_at,
 )
 from utils.centrifuge_plots import build_production_chart, \
-    build_profile_chart, build_pc_interpretation_chart
+    build_profile_chart, build_pc_interpretation_chart, build_curve_chart
+from utils.centrifuge_fit import (
+    parameter_table, get_value, set_value, synthetic_measurements,
+    equilibrium_start, fit_production, SWR_KEY,
+)
+from utils.twophase import make_kr_functions
 from utils.centrifuge_pc import (
     METHODS, average_to_inlet, points_from_production, fit_pc_model,
     pc_curve, true_inlet_saturation, forbes_factor,
@@ -254,8 +259,10 @@ for p in problems:
     st.markdown(f'<div class="warn-box">{p}</div>', unsafe_allow_html=True)
 
 # -- Run, or interpret -------------------------------------------------------
-tab_sim, tab_pc = st.tabs(["Simulate the experiment",
-                           "Capillary pressure from equilibrium data"])
+tab_sim, tab_pc, tab_hm = st.tabs([
+    "Simulate the experiment",
+    "Capillary pressure from equilibrium data",
+    "History matching (production vs time)"])
 
 fingerprint = json.dumps(cf_inputs, sort_keys=True, default=str)
 saved = st.session_state.get("cf_result")
@@ -470,6 +477,239 @@ def show_pc_interpretation(res):
         f"forces the curve into the model's shape.")
 
 
+def _param_label(key):
+    """Readable name for a fittable parameter."""
+    g, n = key
+    if g == "swr":
+        return "S_wr (irreducible wetting saturation)"
+    if g == "pc":
+        cfg = get_pc_model_class(cf_inputs["pc"]["model"]).param_display
+        return "Pc · " + cfg.get(n, {}).get("label", n)
+    kcls = get_model_class(cf_inputs["kr"]["model"])
+    lab = kcls.param_display.get(n, {}).get("label", n)
+    phase = (disp["name"] if n in getattr(kcls, "displaced_param_names", [])
+             else inj["name"])
+    return f"kr {phase} · {lab}"
+
+
+def _kr_curves(cf, name, color, dash):
+    kr_n, kr_w = make_kr_functions(cf)
+    s_inj = np.linspace(cf["S_inj_r"], 1.0 - cf["S_disp_r"], 300)
+    sw = 1.0 - s_inj
+    return [
+        {"x": sw, "y": kr_w(s_inj), "name": f"kr {disp['name']}, {name}",
+         "color": color, "dash": dash},
+        {"x": sw, "y": kr_n(s_inj), "name": f"kr {inj['name']}, {name}",
+         "color": color, "dash": dash, "width": 1.2},
+    ]
+
+
+def show_history_match(res):
+    st.markdown(
+        '<div class="info-box">Fits the whole record of produced volume '
+        'against time, all speeds at once. As in published centrifuge '
+        'work (Cydarex/IFPEN, SCA2012-13), Pc and S<sub>wr</sub> start '
+        'from the end-of-step volumes and the <b>displaced-phase kr</b> '
+        'is fitted to the transient, with Pc refined at the same time. '
+        'When the injected phase is far more mobile, as a gas is, '
+        'production hardly depends on its kr, so it stays fixed by '
+        'default.</div>', unsafe_allow_html=True)
+
+    src = st.radio("Data", ["Synthetic, from the simulation",
+                            "Measured (upload .csv)"],
+                   key="hm_cf_src", horizontal=True)
+    truth_cf = None
+    if src.startswith("Synthetic"):
+        if res is None:
+            st.caption("Run the simulation in the first tab first, or "
+                       "upload measured data.")
+            return
+        c1, c2 = st.columns(2)
+        with c1:
+            interval = st.number_input(
+                "Reading interval [min]", 1.0, 120.0, 10.0, 1.0,
+                key="hm_cf_int", help="How often the camera reads the "
+                                      "produced volume.")
+        with c2:
+            noise = st.number_input(
+                "Reading error σ [ml]", 0.0, 1.0, 0.02, 0.01,
+                key="hm_cf_noise", format="%.3f",
+                help="Standard deviation of the Gaussian error added to "
+                     "each reading. Typical tube readings: 0.01–0.05 ml.")
+        t_h, prod = synthetic_measurements(res, interval, noise, seed=0)
+        sigma = noise if noise > 0 else None
+        truth_cf = cf_inputs
+    else:
+        up = st.file_uploader(
+            "Production record (.csv)", type=["csv"], key="hm_cf_up",
+            help="Columns time_h and produced_ml (cumulative). The file "
+                 "from 'Download production record' has this layout. The "
+                 "speed schedule above must match the experiment.")
+        sig_in = st.number_input(
+            "Reading error σ [ml] (0 = estimate from the fit)", 0.0, 1.0,
+            0.0, 0.01, key="hm_cf_sig", format="%.3f")
+        if up is None:
+            return
+        try:
+            df = pd.read_csv(up)
+            t_h = df["time_h"].to_numpy(float)
+            prod = df["produced_ml"].to_numpy(float)
+        except Exception as e:
+            st.error(f"Could not read the file: {e}. It needs columns "
+                     f"time_h and produced_ml.")
+            return
+        keep = np.isfinite(t_h) & np.isfinite(prod)
+        t_h, prod = t_h[keep], prod[keep]
+        sigma = sig_in if sig_in > 0 else None
+        if t_h.max() > sum(s["hours"] for s in schedule) + 1e-6:
+            st.markdown('<div class="warn-box">The data run longer than '
+                        'the speed schedule above. Extend the schedule '
+                        'to match the experiment.</div>',
+                        unsafe_allow_html=True)
+            return
+    st.caption(f"{t_h.size} readings.")
+
+    # -- What to fit --------------------------------------------------------
+    st.markdown("**Parameters to fit**")
+    table = parameter_table(cf_inputs)
+    cols = st.columns(3)
+    free = []
+    for i, p in enumerate(table):
+        with cols[i % 3]:
+            if st.checkbox(_param_label(p["key"]), value=p["default_free"],
+                           key=f"hm_cf_free_{p['key'][0]}_{p['key'][1]}"):
+                free.append(p["key"])
+    c1, c2 = st.columns(2)
+    with c1:
+        eq_start = st.checkbox(
+            "Start Pc and S_wr from the end-of-step volumes", value=True,
+            key="hm_cf_eqstart",
+            help="The equilibrium fit of the previous tab, used as the "
+                 "first guess, as in the published workflow.")
+    with c2:
+        offset = st.number_input(
+            "Move the starting kr values from the Two-Phase values by [%]",
+            0.0, 80.0, 25.0 if truth_cf is not None else 0.0, 5.0,
+            key="hm_cf_offset",
+            help="For synthetic data the Two-Phase values are the truth, "
+                 "so the fit should not start there.")
+    if not free:
+        st.caption("Tick at least one parameter.")
+        return
+
+    key = json.dumps([fingerprint, t_h.tolist(), prod.tolist(), sigma,
+                      [list(k) for k in free], eq_start, offset],
+                     default=str)
+    stored = st.session_state.get("hm_cf_result")
+    out = stored[1] if stored and stored[0] == key else None
+
+    if st.button("▶  Run history matching", type="primary",
+                 key="hm_cf_run"):
+        start = copy.deepcopy(cf_inputs)
+        by_key = {p["key"]: p for p in table}
+        for k in free:
+            if k[0] == "kr" and offset > 0:
+                lo, hi = by_key[k]["bounds"]
+                v = get_value(start, k) * (1.0 + offset / 100.0)
+                if v > hi:
+                    v = get_value(start, k) * (1.0 - offset / 100.0)
+                set_value(start, k, float(np.clip(v, lo, hi)))
+        if eq_start and any(k[0] in ("pc", "swr") for k in free):
+            with st.spinner("First guess from the end-of-step volumes…"):
+                eq = equilibrium_start(start, schedule, t_h, prod, PV_ml,
+                                       fit_swr=SWR_KEY in free)
+            if eq.get("params"):
+                if any(k[0] == "pc" for k in free):
+                    start["pc"]["params"] = dict(eq["params"])
+                if SWR_KEY in free:
+                    start["S_disp_r"] = eq["S_wr"]
+        status = st.empty()
+
+        def on_call(n, sse, best):
+            if n % 5 == 0 or n == 1:
+                status.caption(f"Simulation {n} · best objective "
+                               f"{best:.4g}")
+
+        with st.spinner("History matching…"):
+            fit = fit_production(start, t_h, prod, free, sigma_ml=sigma,
+                                 on_call=on_call)
+            start_res = run_centrifuge(start)
+        status.empty()
+        out = {"fit": fit, "start": start, "start_res": start_res}
+        st.session_state["hm_cf_result"] = (key, out)
+    if out is None:
+        return
+
+    fit, start = out["fit"], out["start"]
+    sig_txt = (f"reading error σ = {sigma:g} ml" if sigma
+               else "σ estimated from the misfit")
+    st.markdown(
+        f'<div class="metric-card"><b>RMS misfit:</b> <code>'
+        f'{fit["rmse_ml"]:.4f}</code> ml ({sig_txt}) · <b>χ²<sub>red</sub>'
+        f'</b> <code>{fit["chi2_red"]:.3f}</code> · {fit["n_calls"]} '
+        f'simulations in {fit["wall_s"]:.1f} s<br><span style="color:'
+        f'#6B7785">{fit["message"]}</span></div>',
+        unsafe_allow_html=True)
+
+    rows = []
+    for k in fit["free_keys"]:
+        row = {"Parameter": _param_label(k),
+               "Start": get_value(start, k),
+               "Fitted": fit["params"][k],
+               "± 1σ": fit["std"][k]}
+        if truth_cf is not None:
+            tv = get_value(truth_cf, k)
+            row["Truth"] = tv
+            row["Truth within 2σ?"] = (
+                "yes" if abs(fit["params"][k] - tv) <= 2 * fit["std"][k]
+                else "no")
+        rows.append(row)
+    st.dataframe(pd.DataFrame(rows), hide_index=True,
+                 column_config={c: st.column_config.NumberColumn(
+                     format="%.4g") for c in ("Start", "Fitted", "± 1σ",
+                                              "Truth")})
+    if len(fit["free_keys"]) > 1:
+        labels = [_param_label(k) for k in fit["free_keys"]]
+        st.caption("Correlation between the fitted parameters (near ±1: "
+                   "the data cannot separate them).")
+        st.dataframe(pd.DataFrame(np.round(fit["corr"], 2), index=labels,
+                                  columns=labels))
+    st.caption("± 1σ comes from the curvature of the misfit at the best "
+               "fit (linearised), the standard least-squares estimate. "
+               "It understates the spread when parameters trade off "
+               "along a curved ridge.")
+
+    show_chart(build_production_chart(
+        fit["res"], measured=(t_h, prod), start_res=out["start_res"],
+        sim_name="history match"), height=460)
+
+    pc_curves = []
+    if truth_cf is not None:
+        sw, pc = pc_curve(truth_cf)
+        pc_curves.append({"x": sw, "y": pc, "name": "truth",
+                          "color": "#E04848", "dash": "dash"})
+    sw, pc = pc_curve(start)
+    pc_curves.append({"x": sw, "y": pc, "name": "start",
+                      "color": "#9CA3AF", "dash": "dot", "width": 1.6})
+    sw, pc = pc_curve(fit["cf"])
+    pc_curves.append({"x": sw, "y": pc, "name": "history match",
+                      "color": "#2DD4BF", "dash": "solid"})
+    show_chart(build_curve_chart(pc_curves, "Wetting saturation S_w  [-]",
+                                 "Capillary pressure Pc  [mbar]",
+                                 "Capillary pressure", y_log=True),
+               height=440)
+
+    kr_curves = []
+    if truth_cf is not None:
+        kr_curves += _kr_curves(truth_cf, "truth", "#E04848", "dash")
+    kr_curves += _kr_curves(start, "start", "#9CA3AF", "dot")
+    kr_curves += _kr_curves(fit["cf"], "history match", "#2DD4BF", "solid")
+    show_chart(build_curve_chart(kr_curves, "Wetting saturation S_w  [-]",
+                                 "Relative permeability kr  [-]",
+                                 "Relative permeability",
+                                 y_range=(0.0, 1.02)), height=440)
+
+
 with tab_sim:
     run = st.button("▶  Run centrifuge simulation", type="primary",
                     key="cf_run", disabled=bool(check_inputs(cf_inputs)))
@@ -491,3 +731,6 @@ with tab_sim:
 
 with tab_pc:
     show_pc_interpretation(res)
+
+with tab_hm:
+    show_history_match(res)

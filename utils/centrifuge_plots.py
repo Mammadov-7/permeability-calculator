@@ -27,12 +27,20 @@ def _thin(x, y, n_max=3000):
     return x[idx], y[idx]
 
 
-def build_production_chart(res, measured=None):
+def build_production_chart(res, measured=None, start_res=None,
+                           sim_name="simulated production"):
     t, p = _thin(res["t_h"], res["prod_ml"])
-    traces = [go.Scatter(
+    traces = []
+    if start_res is not None:
+        ts, ps = _thin(start_res["t_h"], start_res["prod_ml"])
+        traces.append(go.Scatter(
+            x=ts, y=ps, mode="lines",
+            line=dict(color="#9CA3AF", width=1.6, dash="dot"),
+            name="starting guess", hoverinfo="skip"))
+    traces.append(go.Scatter(
         x=t, y=p, mode="lines", line=dict(color=COLOR_INJ, width=2.6),
-        name="simulated production",
-        hovertemplate="t=%{x:.3f} h<br>produced=%{y:.3f} ml<extra></extra>")]
+        name=sim_name,
+        hovertemplate="t=%{x:.3f} h<br>produced=%{y:.3f} ml<extra></extra>"))
     t0 = 0.0
     for i, s in enumerate(res["steps"]):
         traces.append(go.Scatter(
@@ -45,7 +53,7 @@ def build_production_chart(res, measured=None):
     if measured is not None:
         traces.append(go.Scatter(
             x=measured[0], y=measured[1], mode="markers",
-            marker=dict(color=COLOR_AXIS, size=6), name="measured"))
+            marker=dict(color="#111827", size=5), name="measured"))
 
     fig = go.Figure(traces)
     t0 = 0.0
@@ -143,6 +151,33 @@ def build_pc_interpretation_chart(pc1, sw_avg, inlet, fit_curve=None,
                   "Capillary pressure Pc  [mbar]", (0.0, 1.02),
                   (y_lo, y_hi), "Capillary pressure curve from the "
                   "centrifuge", showlegend=True, y_log=True, height=470)
+    fig.update_layout(legend=dict(x=0.98, y=0.98, xanchor="right",
+                                  yanchor="top"))
+    return fig
+
+
+def build_curve_chart(curves, x_title, y_title, title, y_log=False,
+                      y_range=None):
+    """
+    Generic line chart. curves: list of dicts with x, y, name, color,
+    dash ("solid"/"dash"/"dot"), width.
+    """
+    traces = [go.Scatter(
+        x=c["x"], y=c["y"], mode="lines", name=c["name"],
+        line=dict(color=c.get("color", COLOR_INJ),
+                  dash=c.get("dash", "solid"), width=c.get("width", 2.2)))
+        for c in curves]
+    fig = go.Figure(traces)
+    if y_range is None:
+        ys = np.concatenate([np.asarray(c["y"], float) for c in curves])
+        ys = ys[np.isfinite(ys)]
+        if y_log:
+            ys = ys[ys > 0]
+            y_range = (float(ys.min()) / 1.5, float(ys.max()) * 1.5)
+        else:
+            y_range = (0.0, float(ys.max()) * 1.05 or 1.0)
+    _apply_layout(fig, x_title, y_title, (0.0, 1.02), y_range, title,
+                  showlegend=True, y_log=y_log, height=420)
     fig.update_layout(legend=dict(x=0.98, y=0.98, xanchor="right",
                                   yanchor="top"))
     return fig
