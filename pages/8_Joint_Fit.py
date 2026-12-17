@@ -22,7 +22,8 @@ from utils.centrifuge_fit import (
     parameter_table, get_value, synthetic_measurements, equilibrium_start,
     SWR_KEY,
 )
-from utils.centrifuge_pc import pc_curve
+from utils.centrifuge_pc import pc_curve, experiment_frame, \
+    wetting_saturation
 from utils.centrifuge_plots import build_production_chart, \
     build_curve_chart
 from utils.joint_fit import MODES, default_free, fit_experiments
@@ -85,6 +86,16 @@ if cf_inputs["kr"]["model"] != cmp_inp["kr"]["model"]:
         f'</div>', unsafe_allow_html=True)
     st.stop()
 
+_pf = cmp_inp.get("process_type", "drainage")
+_pc = cf_inputs.get("process_type", "drainage")
+if _pf != _pc:
+    st.markdown(
+        f'<div class="warn-box">The core flood is {_pf} and the centrifuge '
+        f'run is {_pc}. Drainage and imbibition have different kr and Pc '
+        f'curves (hysteresis), so they cannot share one set. Run both as '
+        f'the same process.</div>', unsafe_allow_html=True)
+    st.stop()
+
 c1, c2 = st.columns(2)
 with c1:
     st.markdown("**Core flood** (from the Comparison page)")
@@ -140,7 +151,7 @@ st.caption("Run time: about 15 s for the core flood alone, 15 s for the "
 def label(key):
     g, n = key
     if g == "swr":
-        return "S_wr"
+        return experiment_frame(cf_inputs)["end"]
     if g == "pc":
         cfg = get_pc_model_class(cf_inputs["pc"]["model"]).param_display
         return "Pc · " + cfg.get(n, {}).get("label", n)
@@ -265,9 +276,10 @@ if f.get("rms_cf_ml") is not None:
 def kr_lines(cf, name, color, dash):
     kr_n, kr_w = make_kr_functions(cf)
     s = np.linspace(cf["S_inj_r"], 1.0 - cf["S_disp_r"], 300)
-    return [{"x": 1.0 - s, "y": kr_w(s), "name": f"kr {cf['displaced']['name']}, {name}",
+    sw = wetting_saturation(cf, s)
+    return [{"x": sw, "y": kr_w(s), "name": f"kr {cf['displaced']['name']}, {name}",
              "color": color, "dash": dash},
-            {"x": 1.0 - s, "y": kr_n(s), "name": f"kr {cf['injected']['name']}, {name}",
+            {"x": sw, "y": kr_n(s), "name": f"kr {cf['injected']['name']}, {name}",
              "color": color, "dash": dash, "width": 1.4}]
 
 
@@ -290,5 +302,6 @@ if any(k[0] == "pc" for k in f["params"]):
                 "color": "#2DD4BF", "dash": "solid"})
     show_chart(build_curve_chart(pcs, "Wetting saturation S_w  [-]",
                                  "Capillary pressure Pc  [mbar]",
-                                 "Capillary pressure", y_log=True),
+                                 "Capillary pressure",
+                                 y_log=not experiment_frame(cf_inputs)["imb"]),
                height=420)

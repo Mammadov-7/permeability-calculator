@@ -39,7 +39,8 @@ from utils.centrifuge_fit import (
 from utils.twophase import make_kr_functions
 from utils.centrifuge_pc import (
     METHODS, average_to_inlet, points_from_production, fit_pc_model,
-    pc_curve, true_inlet_saturation, forbes_factor,
+    pc_curve, true_inlet_saturation, forbes_factor, experiment_frame,
+    wetting_saturation,
 )
 
 st.set_page_config(
@@ -55,14 +56,18 @@ inject_shared_css()
 render_header("CoreFlood Lab — Centrifuge")
 
 st.markdown(
-    '<div class="info-box">A core plug full of the wetting phase spins in '
-    'a centrifuge. The spinning pushes the denser wetting phase out '
-    'through the <b>outer face</b> and draws the lighter phase in through '
-    'the <b>inner face</b>. At each speed the flow slows down until '
-    'capillary and centrifugal forces balance; then the speed is raised. '
-    'The produced volume against time is what the laboratory records. '
-    'Capillary pressure is zero at the outer face (the Hassler–Brunner '
-    'condition).</div>',
+    '<div class="info-box">A core plug spins in a centrifuge at a schedule '
+    'of speeds; at each speed the flow slows until capillary and '
+    'centrifugal forces balance, then the speed is raised. The produced '
+    'volume against time is what the laboratory records.<br>'
+    '<b>Drainage</b> (set on the Two-Phase page): the plug starts full of '
+    'the denser wetting phase, which leaves through the <b>outer face</b> '
+    'while the lighter phase enters at the inner face; Pc = 0 at the '
+    'outer face (Hassler–Brunner).<br>'
+    '<b>Imbibition</b> (forced imbibition): the denser wetting phase enters '
+    'through the outer face and the lighter phase leaves through the '
+    '<b>inner face</b>, where Pc = 0; the speeds measure the negative '
+    'branch of the Pc curve.</div>',
     unsafe_allow_html=True,
 )
 
@@ -112,10 +117,10 @@ params_str = ", ".join(f"<b>{n}</b>=<code>{v:.4g}</code>"
                        for n, v in kr_params.items())
 st.markdown(
     f'<div class="metric-card">'
-    f'<b>Enters (inner face):</b> {inj["name"]} · ρ <code>'
+    f'<b>Enters ({"outer" if tp_inputs.get("process_type", "drainage") == "imbibition" else "inner"} face):</b> {inj["name"]} · ρ <code>'
     f'{inj["density_kg_m3"]:g}</code> kg/m³ · μ <code>'
     f'{inj["viscosity_cP"]:g}</code> cP<br>'
-    f'<b>Produced (outer face):</b> {disp["name"]} · ρ <code>'
+    f'<b>Produced ({"inner" if tp_inputs.get("process_type", "drainage") == "imbibition" else "outer"} face):</b> {disp["name"]} · ρ <code>'
     f'{disp["density_kg_m3"]:g}</code> kg/m³ · μ <code>'
     f'{disp["viscosity_cP"]:g}</code> cP<br>'
     f'<b>kr model:</b> <code>{tp_inputs["kr"]["model"]}</code> · '
@@ -163,13 +168,18 @@ st.caption(f"Inner face at r₁ = {r1_cm:.2f} cm · pore volume "
 # -- 2. Capillary pressure -----------------------------------------------------
 st.markdown('<div class="section-label">▌ 2 · CAPILLARY PRESSURE</div>',
             unsafe_allow_html=True)
-pc_choices = pc_models_for_process("drainage")
+process = tp_inputs.get("process_type", "drainage")
+pc_choices = pc_models_for_process(process)
 tp_pc = tp_inputs["pc"]
-pc_default = (tp_pc["model"] if tp_pc["enabled"]
-              and tp_pc["model"] in pc_choices else pc_choices[0])
+if tp_pc["enabled"] and tp_pc["model"] in pc_choices:
+    pc_default = tp_pc["model"]
+elif process == "imbibition" and "Skjaeveland" in pc_choices:
+    pc_default = "Skjaeveland"    # has the negative branch imbibition measures
+else:
+    pc_default = pc_choices[0]
 pc_model = st.selectbox(
     "Capillary pressure model", pc_choices,
-    index=pc_choices.index(pc_default), key="cf_pc_model",
+    index=pc_choices.index(pc_default), key=f"cf_pc_model_{process}",
     help="The curve the centrifuge measures. Prefilled from the "
          "Two-Phase page when capillary pressure is on there.")
 pc_cls = get_pc_model_class(pc_model)
@@ -218,7 +228,7 @@ cf_inputs = copy.deepcopy({k: tp_inputs[k] for k in
                            ("injected", "displaced", "S_inj_r", "S_disp_r",
                             "kr")})
 cf_inputs.update({
-    "process_type": "drainage",
+    "process_type": process,
     "pc": {"enabled": True, "model": pc_model, "params": pc_params},
     "core": {"L_cm": L_cm, "D_cm": D_cm, "A_cm2": A_cm2, "phi": phi,
              "k_mD": k_mD},
@@ -228,29 +238,33 @@ cf_inputs.update({
 })
 
 problems = check_inputs(cf_inputs)
-if tp_inputs.get("process_type", "drainage") != "drainage":
-    problems.insert(0, "The Two-Phase page is set to imbibition. This page "
-                       "simulates drainage only so far, so it uses the "
-                       "phases as a drainage pair.")
+frame = experiment_frame(cf_inputs)
+if frame["imb"] and pc_model != "Skjaeveland":
+    st.markdown(
+        '<div class="warn-box">This Pc model has no negative branch, so '
+        'spinning cannot push in more of the wetting phase than spontaneous '
+        'imbibition does. Forced imbibition needs a model with a negative '
+        'branch, such as Skjaeveland.</div>', unsafe_allow_html=True)
 
 # Design preview: what each speed should reach at equilibrium.
 if not [p for p in problems if "denser" in p or "radius" in p]:
-    rho_w, rho_n = disp["density_kg_m3"], inj["density_kg_m3"]
+    rho_w, rho_n = frame["rho_w"], frame["rho_n"]
     rows = []
     for s in schedule:
         _, _, sw_eq = equilibrium_profile(cf_inputs, s["rpm"])
         rows.append({
             "Speed [rpm]": s["rpm"],
-            "Pc at inner face [mbar]": inlet_pc_mbar(
-                s["rpm"], r1_cm, r2_cm, rho_w, rho_n),
+            f"Pc at {frame['face']} face [mbar]": inlet_pc_mbar(
+                s["rpm"], r1_cm, r2_cm, rho_w, rho_n, process),
             "Average S_w at equilibrium": sw_eq,
             "Produced at equilibrium [ml]":
-                (1.0 - tp_inputs["S_inj_r"] - sw_eq) * PV_ml,
+                abs(sw_eq - frame["sw_initial"]) * PV_ml,
         })
     if rows:
-        st.caption("At equilibrium each speed sets the capillary pressure "
-                   "at the inner face to ½·Δρ·ω²·(r₂² − r₁²). Analytical "
-                   "values for this schedule and Pc curve:")
+        st.caption(f"At equilibrium each speed sets the capillary pressure "
+                   f"at the {frame['face']} face to "
+                   f"{'−' if frame['imb'] else ''}½·Δρ·ω²·(r₂² − r₁²). "
+                   f"Analytical values for this schedule and Pc curve:")
         st.dataframe(pd.DataFrame(rows), hide_index=True,
                      column_config={c: st.column_config.NumberColumn(
                          format="%.4g") for c in rows[0]})
@@ -298,7 +312,7 @@ def show_simulation(res):
                      - production_at(res, t_end - 0.1 * h))
         rows.append({
             "Speed [rpm]": s["rpm"],
-            "Pc at inner face [mbar]": s["pc_inlet_mbar"],
+            f"Pc at {frame['face']} face [mbar]": s["pc_inlet_mbar"],
             "Average S_w, simulated": s["Sw_avg_sim"],
             "Average S_w, equilibrium": s["Sw_avg_eq"],
             "Difference": s["Sw_avg_sim"] - s["Sw_avg_eq"],
@@ -332,9 +346,10 @@ def show_simulation(res):
 def show_pc_interpretation(res):
     st.markdown(
         '<div class="info-box">Each speed gives the capillary pressure at '
-        'the inner face exactly, Pc₁ = ½·Δρ·ω²·(r₂² − r₁²), but only the '
+        'one face exactly (inner face in drainage, ½·Δρ·ω²·(r₂² − r₁²); '
+        'outer face in imbibition, the same value negative), but only the '
         '<b>average</b> saturation of the plug. The Pc curve needs the '
-        'saturation <b>at the inner face</b>. Three standard ways to get '
+        'saturation <b>at that face</b>. Three standard ways to get '
         'it: the Hassler–Brunner (1945) and Forbes (1994) formulas, which '
         'correct the average with its slope, and a model fit that '
         'reproduces every measured average through the exact '
@@ -343,8 +358,8 @@ def show_pc_interpretation(res):
     src = st.radio("Data", ["Simulated run (end of each speed)",
                             "Measured data"],
                    key="pcx_src", horizontal=True)
-    rho_w, rho_n = disp["density_kg_m3"], inj["density_kg_m3"]
-    sw_init = 1.0 - tp_inputs["S_inj_r"]
+    rho_w, rho_n = frame["rho_w"], frame["rho_n"]
+    sw_init = frame["sw_initial"]
     truth_cf = None
     if src.startswith("Simulated"):
         if res is None:
@@ -389,7 +404,8 @@ def show_pc_interpretation(res):
         st.caption("At least three speeds are needed.")
         return
     pc1, sw_avg = points_from_production(rpm, prod, PV_ml, sw_init,
-                                         r1_cm, r2_cm, rho_w, rho_n)
+                                         r1_cm, r2_cm, rho_w, rho_n,
+                                         process)
 
     c1, c2 = st.columns(2)
     with c1:
@@ -398,9 +414,10 @@ def show_pc_interpretation(res):
                                  key="pcx_model")
     with c2:
         fit_swr = st.checkbox(
-            "Fit the irreducible saturation S_wr too", value=True,
+            f"Fit the {frame['end_long']} too", value=True,
             key="pcx_swr",
-            help="The centrifuge is the usual source of S_wr, so it is "
+            help="The centrifuge is the usual source of this end point, "
+                 "so it is "
                  "normally fitted. Untick to keep the Two-Phase value.")
 
     key = json.dumps([rpm.tolist(), prod.tolist(), fit_model, fit_swr,
@@ -412,7 +429,8 @@ def show_pc_interpretation(res):
     if st.button("▶  Interpret capillary pressure", type="primary",
                  key="pcx_run"):
         with st.spinner("Fitting…"):
-            inlet = {m: average_to_inlet(pc1, sw_avg, r1_cm, r2_cm, m)
+            inlet = {m: average_to_inlet(pc1, sw_avg, r1_cm, r2_cm, m,
+                                         process)
                      for m in METHODS}
             fit = fit_pc_model(cf_inputs, rpm, sw_avg, fit_model,
                                fit_swr=fit_swr)
@@ -438,23 +456,31 @@ def show_pc_interpretation(res):
                      f'{truth_cf["pc"]["model"]}, ' + ", ".join(
                          f"{sym(truth_cf['pc']['model'], n)} = {v:.4g}"
                          for n, v in tp_.items())
-                     + f', S<sub>wr</sub> = {truth_cf["S_disp_r"]:.4g}'
+                     + f', {frame["end_html"]} = {truth_cf["S_disp_r"]:.4g}'
                      f'</span>')
     st.markdown(
         f'<div class="metric-card"><b>Model fit:</b> {fit_model} · '
-        f'{p_txt} · <b>S<sub>wr</sub></b> = <code>{fit["S_wr"]:.4f}</code> · '
+        f'{p_txt} · <b>{frame["end_html"]}</b> = <code>{fit["S_wr"]:.4f}</code> · '
         f'RMS misfit <code>{fit["rmse"]:.4f}</code> in average '
         f'S<sub>w</sub>{truth_txt}</div>', unsafe_allow_html=True)
+    if fit.get("held"):
+        st.caption(
+            "A forced-imbibition centrifuge measures only the negative "
+            "branch of the Pc curve. The spontaneous (positive) branch "
+            f"parameters {', '.join(fit['held'])} are held at their input "
+            "values; in the laboratory they come from a separate "
+            "spontaneous imbibition test (Amott or USBM).")
 
     s_fit = true_inlet_saturation(fit["cf"], pc1)
-    table = {"Speed [rpm]": rpm, "Pc₁ [mbar]": pc1,
+    face = frame["face"]
+    table = {"Speed [rpm]": rpm, f"Pc at {face} face [mbar]": pc1,
              "Average S_w": sw_avg}
     for m in METHODS:
-        table[f"Inlet S_w, {m}"] = inlet[m]
-    table["Inlet S_w, model fit"] = s_fit
+        table[f"S_w at {face} face, {m}"] = inlet[m]
+    table[f"S_w at {face} face, model fit"] = s_fit
     if truth_cf is not None:
         s_true = true_inlet_saturation(truth_cf, pc1)
-        table["Inlet S_w, true"] = s_true
+        table[f"S_w at {face} face, true"] = s_true
         for m in METHODS:
             table[f"Error, {m}"] = inlet[m] - s_true
         table["Error, model fit"] = s_fit - s_true
@@ -464,13 +490,14 @@ def show_pc_interpretation(res):
 
     show_chart(build_pc_interpretation_chart(
         pc1, sw_avg, inlet, fit_curve=pc_curve(fit["cf"]),
-        true_curve=pc_curve(truth_cf) if truth_cf is not None else None),
+        true_curve=pc_curve(truth_cf) if truth_cf is not None else None,
+        y_log=not frame["imb"], face=face),
         height=500)
     st.caption(
         f"Hassler–Brunner assumes the core is short next to its distance "
-        f"from the axis; here r₁/r₂ = {r1_cm / r2_cm:.3f}, so it reads too "
-        f"low. Forbes scales the same slope term by "
-        f"{forbes_factor(r1_cm, r2_cm):.3f}, which is exact when S_w is "
+        f"from the axis (here r₁/r₂ = {r1_cm / r2_cm:.3f}). Forbes scales "
+        f"the same slope term by "
+        f"{forbes_factor(r1_cm, r2_cm, process):.3f}, which is exact when S_w is "
         f"linear in Pc over the plug. Both need the slope of the data, so "
         f"they are rough near the entry pressure and with few speeds "
         f"(laboratories use 10–15). The model fit needs no slope but "
@@ -481,7 +508,7 @@ def _param_label(key):
     """Readable name for a fittable parameter."""
     g, n = key
     if g == "swr":
-        return "S_wr (irreducible wetting saturation)"
+        return frame["end_long"]
     if g == "pc":
         cfg = get_pc_model_class(cf_inputs["pc"]["model"]).param_display
         return "Pc · " + cfg.get(n, {}).get("label", n)
@@ -495,7 +522,7 @@ def _param_label(key):
 def _kr_curves(cf, name, color, dash):
     kr_n, kr_w = make_kr_functions(cf)
     s_inj = np.linspace(cf["S_inj_r"], 1.0 - cf["S_disp_r"], 300)
-    sw = 1.0 - s_inj
+    sw = wetting_saturation(cf, s_inj)
     return [
         {"x": sw, "y": kr_w(s_inj), "name": f"kr {disp['name']}, {name}",
          "color": color, "dash": dash},
@@ -582,7 +609,8 @@ def show_history_match(res):
     c1, c2 = st.columns(2)
     with c1:
         eq_start = st.checkbox(
-            "Start Pc and S_wr from the end-of-step volumes", value=True,
+            f"Start Pc and {frame['end']} from the end-of-step volumes",
+            value=True,
             key="hm_cf_eqstart",
             help="The equilibrium fit of the previous tab, used as the "
                  "first guess, as in the published workflow.")
@@ -631,9 +659,16 @@ def show_history_match(res):
                                f"{best:.4g}")
 
         with st.spinner("History matching…"):
-            fit = fit_production(start, t_h, prod, free, sigma_ml=sigma,
-                                 on_call=on_call)
-            start_res = run_centrifuge(start)
+            try:
+                fit = fit_production(start, t_h, prod, free,
+                                     sigma_ml=sigma, on_call=on_call)
+                start_res = run_centrifuge(start)
+            except RuntimeError as e:
+                status.empty()
+                st.error(f"{e} Try another start (turn off the start from "
+                         f"the end-of-step volumes, or change the Pc "
+                         f"inputs).")
+                return
         status.empty()
         out = {"fit": fit, "start": start, "start_res": start_res}
         st.session_state["hm_cf_result"] = (key, out)
@@ -696,7 +731,8 @@ def show_history_match(res):
                       "color": "#2DD4BF", "dash": "solid"})
     show_chart(build_curve_chart(pc_curves, "Wetting saturation S_w  [-]",
                                  "Capillary pressure Pc  [mbar]",
-                                 "Capillary pressure", y_log=True),
+                                 "Capillary pressure",
+                                 y_log=not frame["imb"]),
                height=440)
 
     kr_curves = []

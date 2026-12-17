@@ -75,24 +75,50 @@ def rpm_to_rad_s(rpm):
     return 2.0 * np.pi * float(rpm) / 60.0
 
 
-def inlet_pc_mbar(rpm, r1_cm, r2_cm, rho_w, rho_n):
-    """Equilibrium capillary pressure at the inner face [mbar]."""
+def inlet_pc_mbar(rpm, r1_cm, r2_cm, rho_w, rho_n, process="drainage"):
+    """
+    Equilibrium capillary pressure at the face where it is measured
+    [mbar]: the inner face in drainage (+1/2 d_rho w^2 (r2^2 - r1^2)),
+    the outer face in imbibition (the same magnitude, negative).
+    """
     w = rpm_to_rad_s(rpm)
     r1, r2 = r1_cm * CM_TO_M, r2_cm * CM_TO_M
-    return 0.5 * (rho_w - rho_n) * w * w * (r2 * r2 - r1 * r1) * PA_TO_MBAR
+    pc = 0.5 * (rho_w - rho_n) * w * w * (r2 * r2 - r1 * r1) * PA_TO_MBAR
+    return -pc if process == "imbibition" else pc
+
+
+def is_imbibition(cf_inputs):
+    return cf_inputs.get("process_type", "drainage") == "imbibition"
+
+
+def wet_phase(cf_inputs):
+    """(wetting phase dict, non-wetting phase dict)."""
+    if is_imbibition(cf_inputs):
+        return cf_inputs["injected"], cf_inputs["displaced"]
+    return cf_inputs["displaced"], cf_inputs["injected"]
 
 
 def _pc_inverse(cf_inputs):
     """
-    S_inj as a function of Pc [Pa] for drainage, from a fine table.
-    Below the smallest Pc in the table (the entry pressure for
-    Brooks-Corey) the core stays at the initial saturation.
+    S_inj as a function of Pc [Pa], from a fine table.
+    Drainage: Pc rises with S_inj; below the smallest Pc (the entry
+    pressure for Brooks-Corey) the core stays at the initial saturation.
+    Imbibition: Pc falls as the wetting phase (S_inj) comes in; above
+    the table's largest Pc nothing has entered yet, below its smallest
+    the core is at the end-point saturation.
     """
     s_ir, s_dr = cf_inputs["S_inj_r"], cf_inputs["S_disp_r"]
     pc_mbar = make_pc_function(cf_inputs)
     S = np.linspace(s_ir, 1.0 - s_dr, 4001)
-    pc = np.maximum.accumulate(np.asarray(pc_mbar(S), dtype=float)) \
-        * MBAR_TO_PA
+    pc = np.asarray(pc_mbar(S), dtype=float) * MBAR_TO_PA
+    if is_imbibition(cf_inputs):
+        pc_dec = np.minimum.accumulate(pc)           # non-increasing
+
+        def inv(p):
+            return np.interp(p, pc_dec[::-1], S[::-1], left=1.0 - s_dr,
+                             right=s_ir)
+        return inv
+    pc = np.maximum.accumulate(pc)
 
     def inv(p):
         return np.interp(p, pc, S, left=s_ir, right=1.0 - s_dr)
@@ -103,36 +129,44 @@ def _pc_inverse(cf_inputs):
 def equilibrium_profile(cf_inputs, rpm, n=2001):
     """
     Analytical equilibrium at one speed: r [cm], S_w(r) and the average
-    wetting saturation, from Pc(r) = 1/2 d_rho w^2 (r2^2 - r^2).
+    wetting saturation, from
+        drainage:    Pc(r) =  1/2 d_rho w^2 (r2^2 - r^2)   (Pc=0 at r2)
+        imbibition:  Pc(r) = -1/2 d_rho w^2 (r^2 - r1^2)   (Pc=0 at r1)
     """
     core, rotor = cf_inputs["core"], cf_inputs["rotor"]
     r2 = rotor["r_outer_cm"] * CM_TO_M
     r1 = r2 - core["L_cm"] * CM_TO_M
-    rho_w = cf_inputs["displaced"]["density_kg_m3"]
-    rho_n = cf_inputs["injected"]["density_kg_m3"]
+    wet, non = wet_phase(cf_inputs)
+    d_rho = wet["density_kg_m3"] - non["density_kg_m3"]
     w = rpm_to_rad_s(rpm)
     r = np.linspace(r1, r2, n)
-    pc = 0.5 * (rho_w - rho_n) * w * w * (r2 * r2 - r * r)
-    s_inj = _pc_inverse(cf_inputs)(pc)
-    s_w = 1.0 - s_inj
+    if is_imbibition(cf_inputs):
+        pc = -0.5 * d_rho * w * w * (r * r - r1 * r1)
+        s_w = _pc_inverse(cf_inputs)(pc)
+    else:
+        pc = 0.5 * d_rho * w * w * (r2 * r2 - r * r)
+        s_w = 1.0 - _pc_inverse(cf_inputs)(pc)
     return r / CM_TO_M, s_w, float(np.trapezoid(s_w, r) / (r2 - r1))
 
 
 def check_inputs(cf_inputs):
     """Return a list of problems that stop a centrifuge run."""
     msgs = []
-    if cf_inputs.get("process_type", "drainage") != "drainage":
-        msgs.append("Only drainage is supported so far: the core starts "
-                    "full of the wetting phase, which the spinning "
-                    "pushes out.")
-    rho_n = cf_inputs["injected"]["density_kg_m3"]
-    rho_w = cf_inputs["displaced"]["density_kg_m3"]
-    if not rho_w > rho_n:
+    inj, dis = cf_inputs["injected"], cf_inputs["displaced"]
+    if is_imbibition(cf_inputs):
+        if not inj["density_kg_m3"] > dis["density_kg_m3"]:
+            msgs.append(
+                f"In imbibition the injected wetting phase "
+                f"({inj['name']}, {inj['density_kg_m3']:g} kg/m³) must be "
+                f"denser than the displaced phase ({dis['name']}, "
+                f"{dis['density_kg_m3']:g} kg/m³), so spinning drives it "
+                f"in through the outer face.")
+    elif not dis["density_kg_m3"] > inj["density_kg_m3"]:
         msgs.append(
-            f"The displaced phase ({cf_inputs['displaced']['name']}, "
-            f"{rho_w:g} kg/m³) must be denser than the injected phase "
-            f"({cf_inputs['injected']['name']}, {rho_n:g} kg/m³); "
-            f"otherwise spinning does not push it out.")
+            f"The displaced phase ({dis['name']}, "
+            f"{dis['density_kg_m3']:g} kg/m³) must be denser than the "
+            f"injected phase ({inj['name']}, {inj['density_kg_m3']:g} "
+            f"kg/m³); otherwise spinning does not push it out.")
     if not cf_inputs["pc"]["enabled"]:
         msgs.append("Capillary pressure is off. A centrifuge experiment "
                     "measures capillary pressure, so a Pc model is needed.")
@@ -190,16 +224,39 @@ def run_centrifuge(cf_inputs, n_profiles_per_step=6, dt_first_s=1.0,
     rf = r1 + (np.arange(1, N)) * dx             # interior faces
     PV = phi * A * L
 
-    mu_n = cf_inputs["injected"]["viscosity_cP"] * CP_TO_PA_S
-    mu_w = cf_inputs["displaced"]["viscosity_cP"] * CP_TO_PA_S
-    rho_n = cf_inputs["injected"]["density_kg_m3"]
-    rho_w = cf_inputs["displaced"]["density_kg_m3"]
+    imb = is_imbibition(cf_inputs)
+    wet, non = wet_phase(cf_inputs)
+    mu_n = non["viscosity_cP"] * CP_TO_PA_S
+    mu_w = wet["viscosity_cP"] * CP_TO_PA_S
+    rho_n = non["density_kg_m3"]
+    rho_w = wet["density_kg_m3"]
     d_rho = rho_w - rho_n
 
     s_ir, s_max = cf_inputs["S_inj_r"], 1.0 - cf_inputs["S_disp_r"]
-    kr_n_fn, kr_w_fn = make_kr_functions(cf_inputs)
-    pc_mbar = make_pc_function(cf_inputs)
-    lam_n_in = float(k * kr_n_fn(np.array([s_max]))[0] / mu_n)
+    kr_inj_fn, kr_dis_fn = make_kr_functions(cf_inputs)
+    # wetting / non-wetting kr as functions of S_inj
+    kr_n_fn, kr_w_fn = ((kr_dis_fn, kr_inj_fn) if imb
+                        else (kr_inj_fn, kr_dis_fn))
+    pc_raw = make_pc_function(cf_inputs)
+    # A Pc model that climbs towards infinity at an end point (Brooks-
+    # Corey near S_wr, Skjaeveland's spontaneous branch near S_wr) makes
+    # the Newton iteration fail when the core starts at that end point.
+    # Pc beyond ten times the largest centrifugal Pc of the schedule
+    # changes neither the equilibrium nor the measured branch, so it is
+    # capped there, the way tabulated Pc in reservoir simulators is
+    # finite at its end points.
+    _w_max = max(float(s["rpm"]) for s in cf_inputs["schedule"]) \
+        * 2.0 * np.pi / 60.0
+    pc_cap = max(10.0 * abs(d_rho) * 0.5 * _w_max ** 2 * (r2 * r2 - r1 * r1)
+                 / MBAR_TO_PA, 1000.0)
+
+    def pc_mbar(S):
+        return np.clip(np.asarray(pc_raw(S), dtype=float), -pc_cap, pc_cap)
+
+    # mobility of the injected phase entering from its reservoir
+    mu_inj = mu_w if imb else mu_n
+    lam_in = float(k * kr_inj_fn(np.array([s_max]))[0] / mu_inj)
+    lam_n_in = lam_in
 
     def fluxes(Sm, w2):
         """
@@ -254,6 +311,52 @@ def run_centrifuge(cf_inputs, n_profiles_per_step=6, dt_first_s=1.0,
         un[:, -1] = 0.0
         return un, u_T
 
+    def fluxes_imb(Sm, w2):
+        """
+        Imbibition: the wetting phase (injected, S = S_inj) enters at the
+        outer face r2 from a reservoir whose pressure is hydrostatic from
+        r1; the non-wetting phase leaves at the inner face r1, where
+        p_n = p_w = 0 (Pc = 0). u_T is normally negative (inward).
+        Returns the injected (wetting) flux at the N+1 faces and u_T.
+        """
+        ln = k * kr_n_fn(Sm) / mu_n
+        lw = k * kr_w_fn(Sm) / mu_w
+        lt = ln + lw
+        pc = np.asarray(pc_mbar(Sm), dtype=float) * MBAR_TO_PA
+        ln_fc = 0.5 * (ln[:, :-1] + ln[:, 1:])
+        lw_fc = 0.5 * (lw[:, :-1] + lw[:, 1:])
+        lt_fc = np.maximum(ln_fc + lw_fc, 1e-300)
+        # p_w(r2) = E - u_T B must equal 1/2 rho_w w^2 (r2^2 - r1^2)
+        E = (0.5 * rho_n * w2 * (rc[0] ** 2 - r1 * r1)
+             + np.sum((lw_fc * (pc[:, 1:] - pc[:, :-1])
+                       + dx * (ln_fc * rho_n + lw_fc * rho_w) * w2 * rf)
+                      / lt_fc, axis=1)
+             - pc[:, -1]
+             + 0.5 * rho_w * w2 * (r2 * r2 - rc[-1] ** 2))
+        target = 0.5 * rho_w * w2 * (r2 * r2 - r1 * r1)
+        ln_out = ln[:, 0]
+        B = (0.5 * dx / np.maximum(ln_out, 1e-300)
+             + np.sum(dx / lt_fc, axis=1) + 0.5 * dx / lam_in)
+        u_T = np.where(ln_out > 0.0, (E - target) / B, 0.0)
+        back = u_T > 0.0                       # outward: not the usual case
+
+        f_w = np.where(lt > 0, lw / np.maximum(lt, 1e-300), 0.0)
+        G = (pc[:, 1:] - pc[:, :-1]) / dx + d_rho * w2 * rf
+        th = 0.5 * (1.0 + np.tanh(G / (1e-4 * d_rho * w2 * r1)))
+        ln_b = th * ln[:, 1:] + (1.0 - th) * ln[:, :-1]
+        lw_b = th * lw[:, :-1] + (1.0 - th) * lw[:, 1:]
+        den = ln_b + lw_b
+        M_f = np.where(den > 0, ln_b * lw_b / np.maximum(den, 1e-300), 0.0)
+        uw = np.empty((Sm.shape[0], N + 1))
+        f_up = np.where(back[:, None], f_w[:, :-1], f_w[:, 1:])
+        uw[:, 0] = 0.0
+        uw[:, 1:-1] = f_up * u_T[:, None] + M_f * G
+        uw[:, -1] = np.where(back, f_w[:, -1] * u_T, u_T)
+        return uw, u_T
+
+    if imb:
+        fluxes = fluxes_imb
+
     def residual(Sm, S_old, dt, w2):
         un, u_T = fluxes(Sm, w2)
         return (phi * dx * (Sm - S_old[None, :]) / dt
@@ -294,9 +397,12 @@ def run_centrifuge(cf_inputs, n_profiles_per_step=6, dt_first_s=1.0,
     out_vol = 0.0
     n_steps = n_newton = 0
 
-    rec_t, rec_prod, rec_sw = [0.0], [0.0], [1.0 - s_ir]
+    def sw_of(Sv):                    # wetting saturation from S_inj
+        return Sv if imb else 1.0 - Sv
+
+    rec_t, rec_prod, rec_sw = [0.0], [0.0], [float(np.mean(sw_of(S)))]
     rec_rpm = [float(cf_inputs["schedule"][0]["rpm"])]
-    prof_t, prof_s = [0.0], [1.0 - S.copy()]
+    prof_t, prof_s = [0.0], [sw_of(S.copy())]
     steps_out = []
 
     def produced_ml(Sv):
@@ -326,7 +432,7 @@ def run_centrifuge(cf_inputs, n_profiles_per_step=6, dt_first_s=1.0,
                 continue
             dS_max = float(np.max(np.abs(S_new - S)))
             S = S_new
-            out_vol += u_T * A * dt
+            out_vol += (-u_T if imb else u_T) * A * dt   # produced flow
             t += dt
             n_steps += 1
             if n_steps > max_steps:
@@ -334,11 +440,11 @@ def run_centrifuge(cf_inputs, n_profiles_per_step=6, dt_first_s=1.0,
                                    f"time steps.")
             rec_t.append(t)
             rec_prod.append(produced_ml(S))
-            rec_sw.append(1.0 - float(np.mean(S)))
+            rec_sw.append(float(np.mean(sw_of(S))))
             rec_rpm.append(rpm)
             while snap_times and t >= snap_times[0] - 1e-6:
                 prof_t.append(t)
-                prof_s.append(1.0 - S.copy())
+                prof_s.append(sw_of(S.copy()))
                 snap_times.pop(0)
             grow = 2.0 if dS_max <= 0 else min(2.0, dS_target / dS_max)
             dt *= max(grow, 0.5) if its <= 6 else 0.7
@@ -348,11 +454,14 @@ def run_centrifuge(cf_inputs, n_profiles_per_step=6, dt_first_s=1.0,
             "rpm": rpm, "hours": float(st["hours"]),
             "t_end_h": t / H_TO_S,
             "pc_inlet_mbar": inlet_pc_mbar(rpm, r1 / CM_TO_M,
-                                           r2 / CM_TO_M, rho_w, rho_n),
-            "Sw_avg_sim": 1.0 - float(np.mean(S)),
+                                           r2 / CM_TO_M, rho_w, rho_n,
+                                           "imbibition" if imb
+                                           else "drainage"),
+            "Sw_avg_sim": float(np.mean(sw_of(S))),
             "Sw_avg_eq": sw_eq,
             "prod_sim_ml": produced_ml(S),
-            "prod_eq_ml": float((1.0 - s_ir - sw_eq) * PV * 1e6),
+            "prod_eq_ml": float(((sw_eq - s_ir) if imb
+                                 else (1.0 - s_ir - sw_eq)) * PV * 1e6),
         })
         t_step_start = t_end
         t = t_end
@@ -368,6 +477,7 @@ def run_centrifuge(cf_inputs, n_profiles_per_step=6, dt_first_s=1.0,
         "profiles_t_h": np.asarray(prof_t) / H_TO_S,
         "profiles_Sw": np.asarray(prof_s),
         "PV_ml": PV * 1e6,
+        "process_type": "imbibition" if imb else "drainage",
         "n_steps": n_steps,
         "n_newton": n_newton,
         "mass_balance_ml": out_vol * 1e6 - produced_ml(S),

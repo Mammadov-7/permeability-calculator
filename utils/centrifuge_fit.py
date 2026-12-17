@@ -30,7 +30,8 @@ import numpy as np
 from scipy.optimize import least_squares
 
 from utils.centrifuge_solver import run_centrifuge, production_at
-from utils.centrifuge_pc import fit_pc_model, points_from_production
+from utils.centrifuge_pc import fit_pc_model, points_from_production, \
+    experiment_frame, held_pc_params
 from utils.kr_models import get_model_class
 from utils.pc_models import get_pc_model_class
 
@@ -52,6 +53,7 @@ def parameter_table(cf_inputs):
                     "log": bool(kcls.log_space_params.get(n, False)),
                     "group": "kr", "default_free": n in disp_names})
     pcls = get_pc_model_class(cf_inputs["pc"]["model"])
+    held = held_pc_params(cf_inputs, cf_inputs["pc"]["model"])
     for n in pcls.parameter_names:
         lo, hi = pcls.parameter_bounds[n]
         cfg = pcls.param_display.get(n, {})
@@ -59,8 +61,9 @@ def parameter_table(cf_inputs):
                     "label": f"Pc: {cfg.get('label', n)}",
                     "bounds": (float(lo), float(hi)),
                     "log": float(lo) > 0, "group": "pc",
-                    "default_free": True})
-    out.append({"key": SWR_KEY, "label": "S_wr (irreducible wetting)",
+                    "default_free": n not in held})
+    out.append({"key": SWR_KEY,
+                "label": experiment_frame(cf_inputs)["end_long"],
                 "bounds": (0.0, 0.6), "log": False, "group": "swr",
                 "default_free": True})
     return out
@@ -110,10 +113,10 @@ def equilibrium_start(cf_inputs, schedule, t_h, prod_ml, pv_ml,
     core, rotor = cf_inputs["core"], cf_inputs["rotor"]
     r2 = rotor["r_outer_cm"]
     r1 = r2 - core["L_cm"]
+    fr = experiment_frame(cf_inputs)
     _, sw_avg = points_from_production(
-        rpm, v_end, pv_ml, 1.0 - cf_inputs["S_inj_r"], r1, r2,
-        cf_inputs["displaced"]["density_kg_m3"],
-        cf_inputs["injected"]["density_kg_m3"])
+        rpm, v_end, pv_ml, fr["sw_initial"], r1, r2, fr["rho_w"],
+        fr["rho_n"], fr["process"])
     return fit_pc_model(cf_inputs, rpm, sw_avg, cf_inputs["pc"]["model"],
                         fit_swr=fit_swr)
 
@@ -169,9 +172,22 @@ def fit_production(cf_start, t_h, prod_ml, free_keys, sigma_ml=None,
         return r
 
     t0 = time.perf_counter()
-    fit = least_squares(resid, z0, bounds=(zlo, zhi), x_scale="jac",
-                        diff_step=1e-3,
-                        max_nfev=max_nfev or 40 * (len(free_keys) + 1))
+    # In a long curved valley (strongly correlated parameters) the
+    # trust region can shrink and stop on xtol before the minimum.
+    # Restarting from the result resets the trust region; stop once a
+    # restart no longer lowers the objective noticeably.
+    fit = None
+    for _ in range(3):
+        z_start = z0 if fit is None else np.clip(
+            fit.x, zlo + 1e-6 * span, zhi - 1e-6 * span)
+        new = least_squares(resid, z_start, bounds=(zlo, zhi),
+                            x_scale="jac", diff_step=1e-3,
+                            max_nfev=max_nfev or 40 * (len(free_keys) + 1))
+        improved = fit is None or new.cost < fit.cost * (1.0 - 1e-3)
+        if fit is None or new.cost < fit.cost:
+            fit = new
+        if not improved:
+            break
     wall = time.perf_counter() - t0
 
     x = to_x(fit.x)
