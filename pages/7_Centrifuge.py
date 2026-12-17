@@ -31,7 +31,8 @@ from utils.centrifuge_solver import (
     production_at,
 )
 from utils.centrifuge_plots import build_production_chart, \
-    build_profile_chart, build_pc_interpretation_chart, build_curve_chart
+    build_profile_chart, build_pc_interpretation_chart, build_curve_chart, \
+    imbibition_pc_range
 from utils.centrifuge_fit import (
     parameter_table, get_value, set_value, synthetic_measurements,
     equilibrium_start, fit_production, SWR_KEY,
@@ -732,8 +733,10 @@ def show_history_match(res):
     show_chart(build_curve_chart(pc_curves, "Wetting saturation S_w  [-]",
                                  "Capillary pressure Pc  [mbar]",
                                  "Capillary pressure",
-                                 y_log=not frame["imb"]),
-               height=440)
+                                 y_log=not frame["imb"],
+                                 y_range=(imbibition_pc_range(fit["res"])
+                                          if frame["imb"] else None)),
+               height=520)
 
     kr_curves = []
     if truth_cf is not None:
@@ -743,7 +746,7 @@ def show_history_match(res):
     show_chart(build_curve_chart(kr_curves, "Wetting saturation S_w  [-]",
                                  "Relative permeability kr  [-]",
                                  "Relative permeability",
-                                 y_range=(0.0, 1.02)), height=440)
+                                 y_range=(0.0, 1.02)), height=520)
 
 
 with tab_sim:

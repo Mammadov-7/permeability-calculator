@@ -25,7 +25,7 @@ from utils.centrifuge_fit import (
 from utils.centrifuge_pc import pc_curve, experiment_frame, \
     wetting_saturation
 from utils.centrifuge_plots import build_production_chart, \
-    build_curve_chart
+    build_curve_chart, imbibition_pc_range
 from utils.joint_fit import MODES, default_free, fit_experiments
 from utils.joint_plots import build_uncertainty_chart, build_dp_chart
 from utils.kr_models import get_model_class
@@ -290,7 +290,7 @@ curves += kr_lines(f["cf"], best_mode.lower(), "#2DD4BF", "solid")
 show_chart(build_curve_chart(curves, "Wetting saturation S_w  [-]",
                              "Relative permeability kr  [-]",
                              "Relative permeability", y_range=(0.0, 1.02)),
-           height=440)
+           height=520)
 if any(k[0] == "pc" for k in f["params"]):
     pcs = []
     if truth_known:
@@ -303,5 +303,8 @@ if any(k[0] == "pc" for k in f["params"]):
     show_chart(build_curve_chart(pcs, "Wetting saturation S_w  [-]",
                                  "Capillary pressure Pc  [mbar]",
                                  "Capillary pressure",
-                                 y_log=not experiment_frame(cf_inputs)["imb"]),
-               height=420)
+                                 y_log=not experiment_frame(cf_inputs)["imb"],
+                                 y_range=(imbibition_pc_range(cf_res)
+                                          if experiment_frame(cf_inputs)["imb"]
+                                          else None)),
+               height=520)

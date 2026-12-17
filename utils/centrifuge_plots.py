@@ -113,7 +113,8 @@ def build_profile_chart(res, eq_profiles):
 
 
 def build_pc_interpretation_chart(pc1, sw_avg, inlet, fit_curve=None,
-                                  true_curve=None):
+                                  true_curve=None, y_log=True,
+                                  face="inner"):
     """
     Pc against S_w: the measured averages, the inlet saturations from
     each closed-form method (dict name -> array), the fitted model curve
@@ -141,18 +142,29 @@ def build_pc_interpretation_chart(pc1, sw_avg, inlet, fit_curve=None,
         traces.append(go.Scatter(
             x=s, y=pc1, mode="markers", marker=dict(color=c, size=8,
                                                      symbol=m),
-            name=f"inlet S_w, {name}",
+            name=f"S_w at {face} face, {name}",
             hovertemplate="S_w=%{x:.4f}<br>Pc=%{y:.1f} mbar<extra></extra>"))
     fig = go.Figure(traces)
-    pos = np.asarray(pc1)[np.asarray(pc1) > 0]
-    y_lo = float(pos.min()) / 2.0 if pos.size else 1.0
-    y_hi = float(pos.max()) * 2.0 if pos.size else 1e4
+    pc_arr = np.asarray(pc1, dtype=float)
+    if y_log:
+        pos = pc_arr[pc_arr > 0]
+        y_lo = float(pos.min()) / 2.0 if pos.size else 1.0
+        y_hi = float(pos.max()) * 2.0 if pos.size else 1e4
+    else:
+        y_lo, y_hi = float(min(pc_arr.min(), 0.0)) * 1.15, \
+            float(max(pc_arr.max(), 0.0)) * 1.15 + 1.0
     _apply_layout(fig, "Wetting saturation S_w  [-]",
                   "Capillary pressure Pc  [mbar]", (0.0, 1.02),
                   (y_lo, y_hi), "Capillary pressure curve from the "
-                  "centrifuge", showlegend=True, y_log=True, height=470)
-    fig.update_layout(legend=dict(x=0.98, y=0.98, xanchor="right",
-                                  yanchor="top"))
+                  "centrifuge", showlegend=True, y_log=y_log, height=470)
+    if y_log:
+        fig.update_layout(legend=dict(x=0.98, y=0.98, xanchor="right",
+                                      yanchor="top"))
+    else:
+        # negative (imbibition) branch: the curves hug the right side
+        # and the zero line at the top, so the bottom left is free
+        fig.update_layout(legend=dict(x=0.02, y=0.04, xanchor="left",
+                                      yanchor="bottom"))
     return fig
 
 
@@ -175,9 +187,31 @@ def build_curve_chart(curves, x_title, y_title, title, y_log=False,
             ys = ys[ys > 0]
             y_range = (float(ys.min()) / 1.5, float(ys.max()) * 1.5)
         else:
-            y_range = (0.0, float(ys.max()) * 1.05 or 1.0)
+            lo = min(float(ys.min()), 0.0)
+            hi = max(float(ys.max()), 0.0)
+            pad = 0.05 * (hi - lo or 1.0)
+            y_range = (lo - pad if lo < 0 else 0.0, hi + pad)
     _apply_layout(fig, x_title, y_title, (0.0, 1.02), y_range, title,
-                  showlegend=True, y_log=y_log, height=420)
-    fig.update_layout(legend=dict(x=0.98, y=0.98, xanchor="right",
-                                  yanchor="top"))
+                  showlegend=True, y_log=y_log, height=500)
+    # Below the plot: inside it, long names such as "kr Oil (light,
+    # generic), history match" cover the curves.
+    fig.update_layout(legend=dict(orientation="h", x=0.0, y=-0.2,
+                                  xanchor="left", yanchor="top"),
+                      margin=dict(l=80, r=30, t=60, b=140))
+    if not y_log:
+        fig.add_hline(y=0.0, line=dict(color=COLOR_AXIS, width=1))
     return fig
+
+
+def imbibition_pc_range(res, factor=1.5):
+    """
+    Pc axis for imbibition curve charts: symmetric about zero, out to
+    factor x the largest centrifugal Pc of the run. The spontaneous
+    branch climbs to thousands of mbar near S_wr and would otherwise
+    flatten the negative branch the centrifuge actually measures (the
+    Two-Phase page uses the same symmetric linear axis for imbibition).
+    """
+    m = max((abs(float(s["pc_inlet_mbar"])) for s in res["steps"]),
+            default=0.0)
+    m = factor * m if m > 0 else 1000.0
+    return (-m, m)
