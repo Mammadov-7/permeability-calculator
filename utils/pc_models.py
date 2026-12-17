@@ -69,7 +69,7 @@ class PcModel:
     parameter_names = []            # ordered -- canonical parameter order
     parameter_bounds = {}           # {name: (lo, hi)}
     defaults = {}                   # {name: default} -- seeds the UI
-    param_display = {}              # {name: {"label", "step", "fmt", "help"}}
+    param_display = {}   # {name: {"label", "symbol", "step", "fmt", "help"}}
 
     def __init__(self, params):
         """
@@ -121,15 +121,17 @@ class BrooksCoreyPc(PcModel):
 
     param_display = {
         "P_entry_mbar": {
-            "label": "Entry pressure P_e [mbar]", "step": 5.0, "fmt": "%.1f",
+            "label": "Entry pressure Pₑ [mbar]", "symbol": "P<sub>e</sub>",
+            "step": 5.0, "fmt": "%.1f",
             "help":  "Brooks-Corey threshold entry pressure of the "
                      "non-wetting (injected) phase. Pc = P_e at full "
                      "wetting saturation; rises as the wetting phase drains.",
         },
         "lambda": {
-            "label": "Pore-size index lambda", "step": 0.1, "fmt": "%.2f",
+            "label": "Pore-size index λ", "symbol": "λ",
+            "step": 0.1, "fmt": "%.2f",
             "help":  "Brooks-Corey pore-size distribution index. "
-                     "Smaller lambda ==> wider pore-size distribution ==> "
+                     "Smaller λ ==> wider pore-size distribution ==> "
                      "more gradual Pc rise. Typical range: 0.5 (heterogeneous) "
                      "to 5 (uniform).",
         },
@@ -184,14 +186,16 @@ class VanGenuchtenPc(PcModel):
 
     param_display = {
         "alpha_vg": {
-            "label": "Inverse pressure alpha [1/mbar]", "step": 0.001, "fmt": "%.4f",
-            "help":  "Van Genuchten alpha parameter. Small alpha ==> high "
-                     "characteristic pressure. Rough analog: 1/alpha gives a "
+            "label": "Inverse pressure α [1/mbar]", "symbol": "α",
+            "step": 0.001, "fmt": "%.4f",
+            "help":  "Van Genuchten α parameter. Small α ==> high "
+                     "characteristic pressure. Rough analog: 1/α gives a "
                      "pressure scale comparable to Brooks-Corey's P_entry. "
                      "Default 0.01 corresponds to ~100 mbar characteristic pressure.",
         },
         "n_vg": {
-            "label": "Pore-size index n", "step": 0.1, "fmt": "%.2f",
+            "label": "Pore-size index n", "symbol": "n",
+            "step": 0.1, "fmt": "%.2f",
             "help":  "Van Genuchten pore-size distribution index. "
                      "Larger n ==> sharper transition. n > 1 is required. "
                      "m auto-computed as 1 - 1/n (Mualem constraint). "
@@ -291,7 +295,8 @@ class SkjaevelandPc(PcModel):
 
     param_display = {
         "c_w": {
-            "label": "Water-wet magnitude c_w [mbar]", "step": 5.0, "fmt": "%.1f",
+            "label": "Water-wet magnitude c_w [mbar]",
+            "symbol": "c<sub>w</sub>", "step": 5.0, "fmt": "%.1f",
             "help": "Amplitude of the water-wet Pc contribution "
                     "(positive by convention). Large c_w ==> strongly "
                     "water-wet: Pc stays positive across most of the "
@@ -299,13 +304,15 @@ class SkjaevelandPc(PcModel):
                     "contribution.",
         },
         "a_w": {
-            "label": "Water-wet exponent a_w", "step": 0.05, "fmt": "%.2f",
+            "label": "Water-wet exponent a_w", "symbol": "a<sub>w</sub>",
+            "step": 0.05, "fmt": "%.2f",
             "help": "Shape exponent for the water-wet term. Larger a_w "
                     "==> sharper divergence as S_w approaches S_wr. "
                     "Typical range 0.2 to 1.0.",
         },
         "c_o": {
-            "label": "Oil-wet magnitude c_o [mbar]", "step": 5.0, "fmt": "%.1f",
+            "label": "Oil-wet magnitude c_o [mbar]",
+            "symbol": "c<sub>o</sub>", "step": 5.0, "fmt": "%.1f",
             "help": "Amplitude of the oil-wet Pc contribution "
                     "(negative by Skjaeveland's convention). Large |c_o| "
                     "==> strongly oil-wet fraction: Pc goes deeply "
@@ -314,7 +321,8 @@ class SkjaevelandPc(PcModel):
                     "imbibition, Pc all positive).",
         },
         "a_o": {
-            "label": "Oil-wet exponent a_o", "step": 0.05, "fmt": "%.2f",
+            "label": "Oil-wet exponent a_o", "symbol": "a<sub>o</sub>",
+            "step": 0.05, "fmt": "%.2f",
             "help": "Shape exponent for the oil-wet term. Larger a_o "
                     "==> sharper divergence as S_o approaches S_or "
                     "(equivalently, as S_w approaches 1 - S_or). "

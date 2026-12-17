@@ -418,18 +418,24 @@ def show_pc_interpretation(res):
     if not fit.get("success", False) and "params" not in fit:
         st.error(f"The model fit failed: {fit.get('message')}")
         return
-    p_txt = ", ".join(f"<b>{n}</b>=<code>{v:.4g}</code>"
+    def sym(model, n):
+        cfg = get_pc_model_class(model).param_display.get(n, {})
+        return cfg.get("symbol", n)
+
+    p_txt = ", ".join(f"<b>{sym(fit_model, n)}</b> = <code>{v:.4g}</code>"
                       for n, v in fit["params"].items())
     truth_txt = ""
     if truth_cf is not None:
         tp_ = truth_cf["pc"]["params"]
         truth_txt = (f'<br><span style="color:#6B7785">Simulation input: '
                      f'{truth_cf["pc"]["model"]}, ' + ", ".join(
-                         f"{n}={v:.4g}" for n, v in tp_.items())
-                     + f', S_wr={truth_cf["S_disp_r"]:.4g}</span>')
+                         f"{sym(truth_cf['pc']['model'], n)} = {v:.4g}"
+                         for n, v in tp_.items())
+                     + f', S<sub>wr</sub> = {truth_cf["S_disp_r"]:.4g}'
+                     f'</span>')
     st.markdown(
         f'<div class="metric-card"><b>Model fit:</b> {fit_model} · '
-        f'{p_txt} · <b>S<sub>wr</sub></b>=<code>{fit["S_wr"]:.4f}</code> · '
+        f'{p_txt} · <b>S<sub>wr</sub></b> = <code>{fit["S_wr"]:.4f}</code> · '
         f'RMS misfit <code>{fit["rmse"]:.4f}</code> in average '
         f'S<sub>w</sub>{truth_txt}</div>', unsafe_allow_html=True)
 
