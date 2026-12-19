@@ -90,7 +90,7 @@ def _cell_mean_pressure(P):
 
 def _run_pressure_history(k_mD, N, dx, A, mu, phi, V_b,
                           P_out, q_inj, total_s, dt_fixed_s,
-                          eos, T_K):
+                          eos, T_K, inlet_face=False):
     """
     Solve the 1D compressible-flow system from t = 0 to total_s at
     permeability `k_mD` (in mD).
@@ -112,8 +112,13 @@ def _run_pressure_history(k_mD, N, dx, A, mu, phi, V_b,
     T_out = (k_m2 * A) / (mu * (dx / 2.0))
 
     if dt_fixed_s:
-        n_fixed = max(1, int(round(total_s / dt_fixed_s)))
-        dts = np.full(n_fixed, dt_fixed_s)
+        if dt_fixed_s < 0:
+            raise ValueError("Fixed step must be positive.")
+        n_fixed = int(total_s // dt_fixed_s)
+        dts = np.full(n_fixed, dt_fixed_s,dtype=float)
+        remaining = total_s - n_fixed * dt_fixed_s
+        if remaining > 1e-12*total_s:
+            dts = np.append(dts,remaining)
     else:
         tau = diffusion_time_s(k_mD, N * dx, mu, phi,
                                eos.get_compressibility(P_out, T_K))
@@ -138,14 +143,17 @@ def _run_pressure_history(k_mD, N, dx, A, mu, phi, V_b,
 
         t_s += dt
         t_list.append(t_s / 60.0)
-        dp_list.append(P[0] / 100.0 - p_out_mbar)
+        # Constant-rate inlet reconstruction. The original observation
+        # point is the first cell centre. The outlet already uses dx/2.
+        pin = P[0] + (q_inj / (2*T) if inlet_face else 0.0)
+        dp_list.append(pin / 100.0 - p_out_mbar)
 
     return t_list, dp_list
 
 
 def match_permeability(L_cm, A_cm2, phi, mu_cP, eos, T_K,
                        q_ml_min, P_out_bar,
-                       total_time_mins, target_dp_mbar, dt_mins=None):
+                       total_time_mins, target_dp_mbar, dt_mins=None, inlet_face=False):
     """
     Run history matching to find the permeability k (in mD) that produces
     a steady-state pressure drop matching `target_dp_mbar`.
@@ -194,7 +202,7 @@ def match_permeability(L_cm, A_cm2, phi, mu_cP, eos, T_K,
             return 1e12
         _, dp_list = _run_pressure_history(
             k_guess, N_CELLS, dx, A, mu, phi, V_b,
-            P_out, q_inj, total_s, dt_fixed_s, eos, T_K,
+            P_out, q_inj, total_s, dt_fixed_s, eos, T_K, inlet_face,
         )
         # Squared error (matches TwoPhase objective, ready for gradient methods).
         residual = dp_list[-1] - target_dp_mbar
@@ -213,12 +221,14 @@ def match_permeability(L_cm, A_cm2, phi, mu_cP, eos, T_K,
             "disp":    False,
         },
     )
+    if not result.success or result.x[0]<=0 or not np.isfinite(result.fun):
+        raise RuntimeError(f"Single-phase match failed: {result.message}")
     optimised_k = result.x[0]
 
     # ── Final run at the optimised k, for plotting ─────────────────────────
     time_results, dp_results = _run_pressure_history(
         optimised_k, N_CELLS, dx, A, mu, phi, V_b,
-        P_out, q_inj, total_s, dt_fixed_s, eos, T_K,
+        P_out, q_inj, total_s, dt_fixed_s, eos, T_K, inlet_face,
     )
     time_plot    = [0.0] + list(time_results)
     delta_p_plot = [0.0] + list(dp_results)

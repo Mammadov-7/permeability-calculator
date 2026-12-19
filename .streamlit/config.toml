@@ -1,12 +1,20 @@
 [client]
 toolbarMode = "viewer"
+showSidebarNavigation = false
 
-[ui]
-hideTopBar = true
+[browser]
+gatherUsageStats = false
 
 [theme]
-base = "dark"
-primaryColor = "#2DD4BF"
-backgroundColor = "#0B1014"
-secondaryBackgroundColor = "#0F1A1F"
-textColor = "#D8DEE4"
+base = "light"
+primaryColor = "#006D68"
+backgroundColor = "#F2F5F8"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#162C42"
+font = "sans serif"
+
+[theme.sidebar]
+backgroundColor = "#10293E"
+secondaryBackgroundColor = "#203C51"
+textColor = "#E3EDF6"
+primaryColor = "#52D8C1"

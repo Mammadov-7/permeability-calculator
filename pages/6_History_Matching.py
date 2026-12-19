@@ -42,14 +42,8 @@ from utils.forecast import DEFAULT_DRAWS
 from utils.forecast_plots import build_split_chart
 from utils.forecast_ui import run_prediction, show_prediction
 
-st.set_page_config(
-    page_title="CoreFlood Lab — History Matching",
-    page_icon="🛢️",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
 
-inject_shared_css()
+from utils.studio import parameter_label, validate_record
 render_header("CoreFlood Lab — History Matching")
 
 st.markdown(
@@ -71,7 +65,7 @@ cmp_inp = st.session_state.get("cmp_inp")
 have_data = bool(cmp_data and cmp_runs and cmp_mask and cmp_inp)
 
 # -- 1. History period ------------------------------------------------------------
-st.markdown('<div class="section-label">▌ 1 · HISTORY PERIOD</div>',
+st.markdown('<div class="section-label">1 · HISTORY PERIOD</div>',
             unsafe_allow_html=True)
 
 problem = None
@@ -109,7 +103,7 @@ else:
             unsafe_allow_html=True)
 
 # -- 2. Run history matching ------------------------------------------------------
-st.markdown('<div class="section-label">▌ 2 · RUN HISTORY MATCHING</div>',
+st.markdown('<div class="section-label">2 · RUN HISTORY MATCHING</div>',
             unsafe_allow_html=True)
 
 if problem is not None:
@@ -152,11 +146,11 @@ if problem is not None:
                    f"for a converged match use the long run below.")
     if too_long:
         st.markdown(
-            f'<div class="error-box">⛔ About {est:.0f} min — too long for '
+            f'<div class="error-box">About {est:.0f} min — too long for '
             f'the hosted app. Reduce walkers or steps in Settings, or use '
             f'the long run.</div>', unsafe_allow_html=True)
 
-    if st.button("▶  Run history matching", type="primary",
+    if st.button("Run history matching", type="primary",
                  disabled=(fwd is None or too_long), key="hm_run"):
         bar = st.progress(0.0)
         card = st.empty()
@@ -203,7 +197,7 @@ with st.expander("Long run on your computer", expanded=False):
     with lc1:
         if problem is not None:
             st.download_button(
-                "⬇  Download history-matching problem (.json)",
+                "Download history-matching problem (.json)",
                 data=problem.to_json().encode("utf-8"),
                 file_name="history_matching_problem.json",
                 mime="application/json", key="hm_dl_problem")
@@ -269,7 +263,7 @@ if res:
         f'{samples.shape[0]} matched models.</span></div>',
         unsafe_allow_html=True)
 
-    st.markdown('<div class="section-label">▌ MATCHED PARAMETER RANGES</div>',
+    st.markdown('<div class="section-label">MATCHED PARAMETER RANGES</div>',
                 unsafe_allow_html=True)
     show = pd.DataFrame(summary_rows(prob, samples)).rename(columns={
         "parameter": "Parameter", "median": "Median", "p5": "5%",
@@ -285,7 +279,7 @@ if res:
 # -- 3. Run forecast (or fit check) ------------------------------------------------
 has_split = bool(res) and res["problem"].t_split is not None
 step3 = "RUN FORECAST" if (has_split or not res) else "RUN FIT CHECK"
-st.markdown(f'<div class="section-label">▌ 3 · {step3}</div>',
+st.markdown(f'<div class="section-label">3 · {step3}</div>',
             unsafe_allow_html=True)
 if not res:
     st.caption("Run history matching first.")
@@ -294,14 +288,14 @@ else:
         st.caption(
             f"Runs {DEFAULT_DRAWS} matched models over the whole record and "
             f"compares their forecast with the held-out data.")
-        label = f"▶  Run forecast ({DEFAULT_DRAWS} simulations)"
+        label = f"Run forecast ({DEFAULT_DRAWS} simulations)"
     else:
         st.caption(
             f"This match used the whole record, so nothing is held out. "
             f"Runs {DEFAULT_DRAWS} matched models and checks how well they "
             f"fit the data, with the spread of breakthrough, recovery and "
             f"kr curves.")
-        label = f"▶  Run fit check ({DEFAULT_DRAWS} simulations)"
+        label = f"Run fit check ({DEFAULT_DRAWS} simulations)"
     stored = st.session_state.get("hm_pred")
     if stored and stored.get("key") != id(res):
         stored = None

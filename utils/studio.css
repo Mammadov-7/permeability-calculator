@@ -1,0 +1,58 @@
+body,html,.stApp,.stApp :is(p,label,input,button,textarea,select,h1,h2,h3,[data-baseweb=select],.stMarkdown) {font-family:"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+.stApp :is(p,label) {font-size:14px;line-height:1.55}
+[data-testid=stHeader] {background:transparent;pointer-events:none}
+[data-testid=stHeader] :is(button,a) {pointer-events:auto}
+.stDeployButton,#MainMenu,[data-testid=stDecoration],footer{display:none!important}
+/* The toolbar is hidden with visibility, not display, because the button that
+   re-opens a collapsed sidebar sits inside it and must stay visible. */
+[data-testid=stToolbar]{visibility:hidden}
+[data-testid=stExpandSidebarButton]{visibility:visible!important;opacity:1!important;color:#10293e!important;background:#ffffff!important;border:1px solid #d7e1e9!important}
+[data-testid=stMainBlockContainer]{padding:24px clamp(18px,2.5vw,56px) 48px;max-width:1760px}
+[data-testid=stVerticalBlock]{gap:.65rem}
+[data-testid=stSidebar]{background:#10293e;min-width:236px!important;max-width:236px!important}
+[data-testid=stSidebar][aria-expanded=true]{min-width:280px!important;max-width:280px!important}
+[data-testid=stSidebarHeader]{position:absolute;right:0;top:3px;z-index:5;height:35px;padding:2px}
+[data-testid=stSidebarUserContent]{padding:22px 13px!important}
+[data-testid=stSidebar] [data-testid=stVerticalBlock]{gap:3px}
+[data-testid=stSidebar] [data-testid=stPageLink-NavLink], [data-testid=stSidebar] a{color:#d1dfed!important;transition:background .16s ease,color .16s ease;border-radius:6px;padding:10px 11px}
+[data-testid=stSidebar] a p{font-size:13.5px;font-weight:500;line-height:20px}
+[data-testid=stSidebar] a:hover{background:#1c3c53}
+[data-testid=stSidebar] a[aria-current=page], [data-testid=stSidebar] a[aria-current=true]{background:#204659!important;box-shadow:inset 3px 0 #53debe;color:white!important}
+[data-testid=stSidebar] a[aria-current=page] span[data-testid=stIconMaterial]{color:#67e1cb}
+[data-testid=stExpandSidebarButton]{background:#e2eeef;z-index:100}
+.brand{font-size:19px;font-weight:600;letter-spacing:-.7px;display:flex;align-items:center;gap:14px;color:#fff;padding:6px 10px 25px;border-bottom:1px solid #ffffff20}
+.brand b{color:#62dfc7;font-weight:500}.brand small{display:block;color:#a6bbc9;font-size:9px;letter-spacing:1.85px;font-weight:500;margin-top:3px}
+.brand i{width:24px;height:24px;transform:rotate(30deg) skew(-15deg,-15deg) scale(.8);background:#83f0da;box-shadow:5px 5px #10293e,7px 7px #4bd8bc,12px 12px #10293e,14px 14px #2aa599;margin:0 5px 10px}
+.navlabel,.eyebrow,.result-label{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:1.45px}
+.navlabel{color:#95adbf;padding:21px 11px 6px}
+.footnote{margin:24px 6px 6px;padding:16px 3px 0;border-top:1px solid #ffffff20;font-size:11px;line-height:1.8;color:#a5bac9}
+.eyebrow{color:#487085;margin:0 0 4px}.heading{font-weight:620;font-size:27px;line-height:1.28;letter-spacing:-.7px;margin-bottom:3px}
+[data-testid=stTabs] [data-baseweb=tab-list]{gap:22px;overflow-x:auto}
+[data-testid=stTabs] button[role=tab]{padding:0 2px;height:40px;transition:color .18s ease}
+[data-testid=stTabs] button[role=tab] p{font-size:14px;font-weight:550}
+[role=tabpanel]:not([hidden]){animation:appear .2s ease-out}
+[role=tabpanel]{padding-top:12px}
+@keyframes appear{from{opacity:.55;transform:translateY(3px)}to{opacity:1;transform:none}}
+.section-label{font-size:12px;letter-spacing:.65px;font-weight:650;color:#234965;border-bottom:1px solid #cfdae3;padding:10px 0 7px;margin:2px 0}
+.group-label{color:#006d68;font-size:14px;font-weight:600;padding:6px 0}
+.row-label{font-size:13px;font-weight:500;color:#31495e;padding-top:8px}
+.stApp [data-baseweb=input],.stApp [data-baseweb=select]>div,.stApp [data-baseweb=base-input],.stApp details{background:white;border-radius:6px;border-color:#cfdae3}
+.stApp input{font-size:14px}
+.stApp [data-baseweb=input]:focus-within,.stApp [data-baseweb=select]>div:focus-within{box-shadow:0 0 0 2px #00796b27;border-color:#00796b}
+.stApp button[kind]{transition:background-color .15s,box-shadow .15s,transform .15s;border-radius:6px;min-height:37px}
+.stApp button[kind] p{font-weight:550;font-size:13.5px}
+.stApp button[kind=primary]:hover:enabled{background:#005e59;box-shadow:0 3px 8px #063d3c22}
+.stApp button[kind]:active:enabled{transform:translateY(1px)}
+.stApp [role=switch] *{transition:all .16s ease}
+.stApp :focus-visible{outline-offset:3px}
+.metric-card,.debug-box,.info-box,.result-box,.error-box,.warn-box{padding:12px 16px;font-size:13px;line-height:1.65;border-radius:7px;background:#fff;border:1px solid #d5dfe6;color:#334d63}
+.info-box,.debug-box{background:#e8eff6;border-color:#d6e2ec}
+.metric-card code,.debug-box code{color:#00645e;font:600 13px 'Segoe UI';background:#e8f4f2}
+.result-box{border-top:3px solid #00857d}.result-k{font-size:28px;color:#006d68;font-weight:600}
+.warn-box{color:#805312;background:#fff5e0;border-color:#ebd5a5}.error-box{color:#942831;background:#fff1f1;border-color:#f1cccc}
+.status-pill{color:#00645e;background:#d9f3ea;border-radius:4px;padding:6px 11px;font-size:12px}
+.status-ready{background:#e6edf2;color:#43556a}
+.stApp iframe{border-radius:8px}
+.st-key-run_forward{padding-top:6px}
+@media(max-width:850px){[data-testid=stMainBlockContainer]{padding:44px 15px}.heading{font-size:23px}.st-key-run_forward{padding:0}}
+@media(prefers-reduced-motion:reduce){*,*::after,*::before{transition:none!important;animation:none!important}}

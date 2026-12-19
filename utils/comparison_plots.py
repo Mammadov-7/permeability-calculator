@@ -36,8 +36,8 @@ from utils.plotting import (
 # One colour per optimizer, held constant across every chart.
 OPTIMIZER_COLORS = {
     "Differential Evolution":  "#7C3AED",   # violet
-    "Nelder-Mead":             "#FB923C",   # orange
-    "Levenberg-Marquardt":     "#2DD4BF",   # teal
+    "Nelder-Mead":             "#bc601b",   # orange
+    "Trust-region reflective":     "#00786f",   # teal
 }
 COLOR_FALLBACK = "#6B7280"                  # grey, for multi-start labels
 COLOR_TRUTH = COLOR_REF                     # red

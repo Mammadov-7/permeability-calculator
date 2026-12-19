@@ -31,20 +31,14 @@ from utils.posterior import (
 from utils.posterior_plots import build_corner, build_traces
 from utils.uncertainty import screen_runs_by_fit
 
-st.set_page_config(
-    page_title="CoreFlood Lab — Posterior",
-    page_icon="🛢️",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
 
-inject_shared_css()
+from utils.studio import parameter_label, validate_record
 render_header("CoreFlood Lab — Posterior (MCMC)")
 
 st.markdown(
     '<div class="info-box">Instead of a few optimizer answers, this page '
-    'maps <b>every</b> parameter set that fits the pressure data, weighted '
-    'by how well it fits. A wide range on a parameter means the data '
+    'samples plausible parameter sets under the selected priors, weighted '
+    'by how well they fit. A wide range on a parameter means the data '
     'cannot pin it down; a diagonal cloud between two parameters means '
     'they trade off against each other.</div>',
     unsafe_allow_html=True,
@@ -58,7 +52,7 @@ cmp_runs = st.session_state.get("cmp_runs")
 cmp_mask = st.session_state.get("cmp_mask")
 cmp_inp = st.session_state.get("cmp_inp")
 
-st.markdown('<div class="section-label">▌ DATASET</div>',
+st.markdown('<div class="section-label">DATASET</div>',
             unsafe_allow_html=True)
 
 problem = None
@@ -100,7 +94,7 @@ else:
 
 # -- Short in-app run -------------------------------------------------------------
 if problem is not None:
-    st.markdown('<div class="section-label">▌ QUICK RUN (PREVIEW)</div>',
+    st.markdown('<div class="section-label">QUICK RUN (PREVIEW)</div>',
                 unsafe_allow_html=True)
 
     # One forward call, timed, to size the run. Cached per dataset.
@@ -143,12 +137,12 @@ if problem is not None:
     too_long = est is not None and est > CLOUD_WALL_MIN
     if too_long:
         st.markdown(
-            f'<div class="error-box">⛔ About {est:.0f} min — too long for '
+            f'<div class="error-box">About {est:.0f} min — too long for '
             f'the hosted app, which stops scripts after about 30 min. '
             f'Reduce walkers or steps, or use the long run below.</div>',
             unsafe_allow_html=True)
 
-    run_clicked = st.button("▶  Run preview chain", type="primary",
+    run_clicked = st.button("Run preview chain", type="primary",
                             disabled=(fwd is None or too_long),
                             key="post_run")
 
@@ -191,7 +185,7 @@ if problem is not None:
         }
 
 # -- Long run on your own computer -----------------------------------------------
-st.markdown('<div class="section-label">▌ LONG RUN (YOUR COMPUTER)</div>',
+st.markdown('<div class="section-label">LONG RUN (YOUR COMPUTER)</div>',
             unsafe_allow_html=True)
 st.caption(
     "A converged chain takes hours. Download the problem file, run "
@@ -202,7 +196,7 @@ lc1, lc2 = st.columns(2)
 with lc1:
     if problem is not None:
         st.download_button(
-            "⬇  Download problem file (.json)",
+            "Download problem file (.json)",
             data=problem.to_json().encode("utf-8"),
             file_name="posterior_problem.json", mime="application/json",
             key="post_dl_problem")
@@ -244,7 +238,7 @@ if res:
     samples = prob.to_display(flat_samples(arrays, diag))
     names = prob.display_names
 
-    st.markdown('<div class="section-label">▌ CONVERGENCE</div>',
+    st.markdown('<div class="section-label">CONVERGENCE</div>',
                 unsafe_allow_html=True)
     spt = diag["steps_per_tau"]
     acc = diag["accept_mean"]
@@ -276,7 +270,7 @@ if res:
         unsafe_allow_html=True,
     )
 
-    st.markdown('<div class="section-label">▌ PARAMETER RANGES</div>',
+    st.markdown('<div class="section-label">PARAMETER RANGES</div>',
                 unsafe_allow_html=True)
     rows = summary_rows(prob, samples)
     df = pd.DataFrame(rows)
@@ -315,7 +309,7 @@ if res:
         truth={n: truth[n] for n in names if truth and n in truth})),
         height=max(560, 190 * len(names)) + 40)
 
-    st.markdown('<div class="section-label">▌ CORRELATIONS</div>',
+    st.markdown('<div class="section-label">CORRELATIONS</div>',
                 unsafe_allow_html=True)
     corr = correlation_matrix(samples)
     st.dataframe(pd.DataFrame(corr, index=names, columns=names).round(2))
@@ -330,7 +324,7 @@ if res:
 
     flat_df = pd.DataFrame(samples, columns=names)
     st.download_button(
-        "⬇  Download posterior samples (.csv)",
+        "Download posterior samples (.csv)",
         data=flat_df.to_csv(index=False).encode("utf-8"),
         file_name="posterior_samples.csv", mime="text/csv",
         key="post_dl_samples")

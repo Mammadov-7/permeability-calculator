@@ -2,7 +2,7 @@
 CoreFlood Lab — Optimizer Comparison (Step 3.1).
 
 Fits ONE dataset with Differential Evolution, Nelder-Mead and
-Levenberg-Marquardt, from the SAME initial guess, bounds and fit mask.
+Trust-region reflective, from the SAME initial guess, bounds and fit mask.
 Everything the three runs see is identical except the search algorithm.
 
 The question it answers: do different optimizers agree about the kr
@@ -38,16 +38,10 @@ from utils.comparison_plots import (
     build_history_overlay, build_kr_overlay, build_parameter_chart,
 )
 
-st.set_page_config(
-    page_title="CoreFlood Lab — Optimizer Comparison",
-    page_icon="🛢️",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
 from utils.maintenance import maintenance_gate
 maintenance_gate()
 
-inject_shared_css()
+from utils.studio import parameter_label, validate_record
 render_header("CoreFlood Lab — Optimizer Comparison")
 
 # -- Require inputs from the Two-Phase page ---------------------------------
@@ -136,7 +130,7 @@ st.markdown(
 )
 
 # -- Data source ------------------------------------------------------------
-st.markdown('<div class="section-label">▌ DATA</div>',
+st.markdown('<div class="section-label">DATA</div>',
             unsafe_allow_html=True)
 
 source = st.radio(
@@ -165,7 +159,7 @@ if use_synthetic:
             key="cmp_noise",
             help="Gaussian noise with constant sigma, added once and "
                  "shared by every optimizer. At 0% the problem has a "
-                 "unique zero-objective minimum — useful as a control.",
+                 "known zero-error solution that may be non-unique — useful as a control.",
         )
         n_points = st.number_input(
             "Measurement points", 10, 400, 60, 10, key="cmp_npoints",
@@ -221,6 +215,9 @@ else:
             measured_dp = raw_dp[mask] * DP_TO_MBAR[dp_unit]
             order = np.argsort(measured_t)
             measured_t, measured_dp = measured_t[order], measured_dp[order]
+            validate_record(measured_t,measured_dp,tp_inputs,t_col==dp_col)
+            if not mask.all():
+                st.warning(f"Excluded {int((~mask).sum())} non-numeric or missing readings.")
             st.markdown(
                 f'<div class="metric-card">'
                 f'<b>Loaded:</b> <code>{len(measured_t)}</code> rows, '
@@ -232,14 +229,14 @@ else:
             )
             for _w in check_uploaded_series(measured_t, measured_dp,
                                             tp_inputs, t_unit, dp_unit):
-                st.markdown(f'<div class="warn-box">⚠ {_w}</div>',
+                st.markdown(f'<div class="warn-box">{_w}</div>',
                             unsafe_allow_html=True)
         except Exception as e:
             st.error(f"Failed to parse selected columns: {e}")
             measured_t = measured_dp = None
 
 # -- Free parameters --------------------------------------------------------
-st.markdown('<div class="section-label">▌ FREE PARAMETERS</div>',
+st.markdown('<div class="section-label">FREE PARAMETERS</div>',
             unsafe_allow_html=True)
 st.caption("Unchecked parameters are held fixed at the Two-Phase value "
            "for every optimizer.")
@@ -252,13 +249,13 @@ cols = st.columns(n_cols)
 fit_mask = []
 for i, name in enumerate(param_names):
     with cols[i % n_cols]:
-        fit_mask.append(st.checkbox(f"Fit {name}", key=f"cmp_fit_{name}"))
+        fit_mask.append(st.checkbox(f"Fit {parameter_label(name)}", key=f"cmp_fit_{name}"))
 
 free_names = [n for n, m in zip(param_names, fit_mask) if m]
 n_free = len(free_names)
 
 # -- Settings ---------------------------------------------------------------
-st.markdown('<div class="section-label">▌ SETTINGS</div>',
+st.markdown('<div class="section-label">SETTINGS</div>',
             unsafe_allow_html=True)
 
 c1, c2, c3 = st.columns(3)
@@ -273,7 +270,7 @@ with c2:
     max_iter = st.number_input(
         "Effort budget (shared)", 50, 2000, 300, 50, key="cmp_effort",
         help="Each optimizer interprets this differently: DE as "
-             "generations, LM as max function evaluations, N-M split "
+             "generations, TRF as max function evaluations, N-M split "
              "across 8 restarts. Actual call counts are reported.",
     )
 with c3:
@@ -295,18 +292,26 @@ force_pc_off = st.checkbox(
 ready = (n_free > 0 and len(optimizers) > 0
          and (use_synthetic or measured_t is not None))
 if n_free == 0:
-    st.markdown('<div class="error-box">⛔ Select at least one free '
+    st.markdown('<div class="error-box">Select at least one free '
                 'parameter.</div>', unsafe_allow_html=True)
 if not optimizers:
-    st.markdown('<div class="error-box">⛔ Select at least one '
+    st.markdown('<div class="error-box">Select at least one '
                 'optimizer.</div>', unsafe_allow_html=True)
 if not use_synthetic and measured_t is None:
     st.caption("Upload a CSV with at least two valid rows to continue.")
 
-run_clicked = st.button("▶  Run Comparison", type="primary",
+run_clicked = st.button("Run Comparison", type="primary",
                         disabled=not ready, key="cmp_run")
 
 # -- Execute ----------------------------------------------------------------
+from hashlib import sha256
+import json
+signature=sha256(json.dumps([tp_inputs,source,fit_mask,optimizers,max_iter,n_cells,force_pc_off,
+    noise_pct,n_points,seed,guess_offset_pct],sort_keys=True,default=str).encode())
+if measured_t is not None:
+    signature.update(measured_t.tobytes())
+    signature.update(measured_dp.tobytes())
+signature=signature.hexdigest()
 if run_clicked:
     inp = prepare_inputs(tp_inputs, force_pc_off=force_pc_off,
                          n_cells=int(n_cells))
@@ -378,6 +383,7 @@ if run_clicked:
 
     bar.empty(); status.empty(); detail.empty()
     st.session_state["cmp_data"] = data
+    st.session_state["_cmp_signature"]=signature
     st.session_state["cmp_runs"] = runs
     st.session_state["cmp_truth_kr"] = truth_kr
     st.session_state["cmp_truth"] = truth_params
@@ -390,7 +396,11 @@ if run_clicked:
 
 # -- Results ----------------------------------------------------------------
 runs = st.session_state.get("cmp_runs")
+if runs and st.session_state.get("_cmp_signature")!=signature:
+    st.warning("These controls differ from the last comparison. Run again to update downstream analyses.")
+    runs=None
 if runs:
+    st.caption("Comparison "+signature[:10]+" · "+("Synthetic" if use_synthetic else "Uploaded")+" · "+str(n_cells)+" cells")
     data = st.session_state["cmp_data"]
     truth_kr = st.session_state["cmp_truth_kr"]
     truth_now = st.session_state["cmp_truth"]
@@ -401,7 +411,7 @@ if runs:
     ok = [r for r in runs if r["fitted_params"] is not None]
     rmses = np.array([r["rmse"] for r in ok], dtype=float)
 
-    st.markdown('<div class="section-label">▌ RESULT</div>',
+    st.markdown('<div class="section-label">RESULT</div>',
                 unsafe_allow_html=True)
 
     guess_str = ", ".join(f"<b>{n}</b>=<code>{guess[n]:.4g}</code>"
@@ -412,7 +422,7 @@ if runs:
             f'<b>Runs:</b> <code>{len(ok)}/{len(runs)}</code> completed · '
             f'<b>RMSE:</b> <code>{rmses.min():.3f}</code> → '
             f'<code>{rmses.max():.3f} mbar</code><br>'
-            f'<b>Shared initial guess:</b> {guess_str}<br>'
+            f'<b>Reference guess (DE initializes a population):</b> {guess_str}<br>'
             f'Optimizers with similar RMSE but different parameters '
             f'indicate the data does not determine those parameters.'
             f'</div>',
@@ -432,13 +442,13 @@ if runs:
             runs, free_now, model_cls, truth_params=truth_now)),
         height=450)
 
-    st.markdown('<div class="section-label">▌ RUNS</div>',
+    st.markdown('<div class="section-label">RUNS</div>',
                 unsafe_allow_html=True)
     table = results_table(runs, param_names, mask,
                           truth_params=truth_now)
     st.dataframe(table, hide_index=True)
 
-    st.markdown('<div class="section-label">▌ DISAGREEMENT</div>',
+    st.markdown('<div class="section-label">DISAGREEMENT</div>',
                 unsafe_allow_html=True)
     st.dataframe(
         disagreement_table(runs, param_names, mask,
@@ -447,7 +457,7 @@ if runs:
     )
 
     st.download_button(
-        "⬇  Download comparison runs (.csv)",
+        "Download comparison runs (.csv)",
         data=table.to_csv(index=False).encode("utf-8"),
         file_name="optimizer_comparison_runs.csv",
         mime="text/csv", key="cmp_download",

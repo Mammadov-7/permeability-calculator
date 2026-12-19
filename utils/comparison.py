@@ -8,7 +8,7 @@ the SAME initial guess, bounds and fit mask. Everything the runs see is
 identical except the search algorithm, so any disagreement in the answers
 is attributable to the optimizer or to the problem, not to the setup.
 
-Why that is interesting: if DE, Nelder-Mead and Levenberg-Marquardt all
+Why that is interesting: if DE, Nelder-Mead and Trust-region reflective all
 match the measured pressure history to within the same error but report
 different kr parameters, then the pressure data does not determine those
 parameters. That is the ill-posedness claim, shown rather than asserted.
@@ -198,7 +198,7 @@ def expected_calls(optimizer_name, max_iter, n_free):
         return max(generations * 12 * max(n_free, 1) + 100, 1)
     if optimizer_name == "Nelder-Mead":
         return max(8 * max(20, int(max_iter) // 8), 1)
-    if optimizer_name == "Levenberg-Marquardt":
+    if optimizer_name == "Trust-region reflective":
         return max(int(max_iter), 1)
     return max(int(max_iter) * 2, 1)
 
@@ -317,7 +317,7 @@ def sample_starts(model_cls, free_indices, n_starts, seed=0):
 
 
 def run_multistart(inp, data, fit_mask, n_starts=5, max_iter=300,
-                   optimizer_name="Levenberg-Marquardt", seed=0,
+                   optimizer_name="Trust-region reflective", seed=0,
                    on_run=None):
     """
     One optimizer, many starting points, same dataset. Complements the

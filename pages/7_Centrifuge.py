@@ -44,33 +44,28 @@ from utils.centrifuge_pc import (
     wetting_saturation,
 )
 
-st.set_page_config(
-    page_title="CoreFlood Lab — Centrifuge",
-    page_icon="🛢️",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
 from utils.maintenance import maintenance_gate
 maintenance_gate()
 
-inject_shared_css()
+from utils.studio import parameter_label, validate_record
 render_header("CoreFlood Lab — Centrifuge")
 
-st.markdown(
-    '<div class="info-box">A core plug spins in a centrifuge at a schedule '
-    'of speeds; at each speed the flow slows until capillary and '
-    'centrifugal forces balance, then the speed is raised. The produced '
-    'volume against time is what the laboratory records.<br>'
-    '<b>Drainage</b> (set on the Two-Phase page): the plug starts full of '
-    'the denser wetting phase, which leaves through the <b>outer face</b> '
-    'while the lighter phase enters at the inner face; Pc = 0 at the '
-    'outer face (Hassler–Brunner).<br>'
-    '<b>Imbibition</b> (forced imbibition): the denser wetting phase enters '
-    'through the outer face and the lighter phase leaves through the '
-    '<b>inner face</b>, where Pc = 0; the speeds measure the negative '
-    'branch of the Pc curve.</div>',
-    unsafe_allow_html=True,
-)
+with st.expander("Experiment principle and boundary conditions"):
+    st.markdown(
+        '<div class="info-box">A core plug spins in a centrifuge at a schedule '
+        'of speeds; at each speed the flow slows until capillary and '
+        'centrifugal forces balance, then the speed is raised. The produced '
+        'volume against time is what the laboratory records.<br>'
+        '<b>Drainage</b> (set on the Two-Phase page): the plug starts full of '
+        'the denser wetting phase, which leaves through the <b>outer face</b> '
+        'while the lighter phase enters at the inner face; Pc = 0 at the '
+        'outer face (Hassler–Brunner).<br>'
+        '<b>Imbibition</b> (forced imbibition): the denser wetting phase enters '
+        'through the outer face and the lighter phase leaves through the '
+        '<b>inner face</b>, where Pc = 0; the speeds measure the negative '
+        'branch of the Pc curve.</div>',
+        unsafe_allow_html=True,
+    )
 
 
 # -- Fluids, kr and residuals from the Two-Phase page -------------------------
@@ -133,152 +128,149 @@ st.markdown(
     f'</div>', unsafe_allow_html=True)
 
 # -- 1. Core and rotor ---------------------------------------------------------
-st.markdown('<div class="section-label">▌ 1 · CORE AND ROTOR</div>',
-            unsafe_allow_html=True)
-tp_core = tp_inputs["core"]
-c1, c2, c3, c4, c5 = st.columns(5)
-with c1:
-    L_cm = st.number_input("Core length L [cm]", 0.5, 30.0, 5.0, 0.1,
-                           key="cf_L", format="%.2f")
-with c2:
-    D_cm = st.number_input("Diameter D [cm]", 0.5, 15.0,
-                           float(tp_core["D_cm"]), 0.1, key="cf_D",
-                           format="%.2f")
-with c3:
-    phi = st.number_input("Porosity φ [-]", 0.01, 0.6,
-                          float(tp_core["phi"]), 0.01, key="cf_phi",
-                          format="%.3f")
-with c4:
-    k_mD = st.number_input("Permeability k [mD]", 0.001, 1e5,
-                           float(tp_core["k_mD"]), 10.0, key="cf_k",
-                           format="%g")
-with c5:
-    r2_cm = st.number_input(
-        "Outer radius r₂ [cm]", 1.0, 100.0, 13.0, 0.5, key="cf_r2",
-        format="%.2f",
-        help="Distance from the rotation axis to the outer face of the "
-             "core. The inner face is at r₁ = r₂ − L.")
-A_cm2 = math.pi * D_cm ** 2 / 4.0
-r1_cm = r2_cm - L_cm
-PV_ml = phi * A_cm2 * L_cm
-st.caption(f"Inner face at r₁ = {r1_cm:.2f} cm · pore volume "
-           f"{PV_ml:.2f} ml. The plug defaults to the Two-Phase core's "
-           f"rock (φ, k); centrifuge plugs are usually shorter than "
-           f"core-flood plugs.")
+rotor,tab_sim,tab_pc,tab_hm=st.tabs(["Rotor & schedule","Simulation","Equilibrium Pc","Production match"])
+with rotor:
+    st.markdown('<div class="section-label">1 · CORE AND ROTOR</div>',
+                unsafe_allow_html=True)
+    tp_core = tp_inputs["core"]
+    c1, c2, c3, c4, c5 = st.columns(5)
+    with c1:
+        L_cm = st.number_input("Core length L [cm]", 0.5, 30.0, 5.0, 0.1,
+                               key="cf_L", format="%.2f")
+    with c2:
+        D_cm = st.number_input("Diameter D [cm]", 0.5, 15.0,
+                               float(tp_core["D_cm"]), 0.1, key="cf_D",
+                               format="%.2f")
+    with c3:
+        phi = st.number_input("Porosity φ [-]", 0.01, 0.6,
+                              float(tp_core["phi"]), 0.01, key="cf_phi",
+                              format="%.3f")
+    with c4:
+        k_mD = st.number_input("Permeability k [mD]", 0.001, 1e5,
+                               float(tp_core["k_mD"]), 10.0, key="cf_k",
+                               format="%g")
+    with c5:
+        r2_cm = st.number_input(
+            "Outer radius r₂ [cm]", 1.0, 100.0, 13.0, 0.5, key="cf_r2",
+            format="%.2f",
+            help="Distance from the rotation axis to the outer face of the "
+                 "core. The inner face is at r₁ = r₂ − L.")
+    A_cm2 = math.pi * D_cm ** 2 / 4.0
+    r1_cm = r2_cm - L_cm
+    PV_ml = phi * A_cm2 * L_cm
+    st.caption(f"Inner face at r₁ = {r1_cm:.2f} cm · pore volume "
+               f"{PV_ml:.2f} ml. The plug defaults to the Two-Phase core's "
+               f"rock (φ, k); centrifuge plugs are usually shorter than "
+               f"core-flood plugs.")
 
-# -- 2. Capillary pressure -----------------------------------------------------
-st.markdown('<div class="section-label">▌ 2 · CAPILLARY PRESSURE</div>',
-            unsafe_allow_html=True)
-process = tp_inputs.get("process_type", "drainage")
-pc_choices = pc_models_for_process(process)
-tp_pc = tp_inputs["pc"]
-if tp_pc["enabled"] and tp_pc["model"] in pc_choices:
-    pc_default = tp_pc["model"]
-elif process == "imbibition" and "Skjaeveland" in pc_choices:
-    pc_default = "Skjaeveland"    # has the negative branch imbibition measures
-else:
-    pc_default = pc_choices[0]
-pc_model = st.selectbox(
-    "Capillary pressure model", pc_choices,
-    index=pc_choices.index(pc_default), key=f"cf_pc_model_{process}",
-    help="The curve the centrifuge measures. Prefilled from the "
-         "Two-Phase page when capillary pressure is on there.")
-pc_cls = get_pc_model_class(pc_model)
-pc_params = {}
-cols = st.columns(max(1, len(pc_cls.parameter_names)))
-for i, name in enumerate(pc_cls.parameter_names):
-    disp_cfg = pc_cls.param_display[name]
-    lo, hi = pc_cls.parameter_bounds[name]
-    start = (tp_pc["params"].get(name, pc_cls.defaults[name])
-             if tp_pc["enabled"] and tp_pc["model"] == pc_model
-             else pc_cls.defaults[name])
-    with cols[i]:
-        pc_params[name] = st.number_input(
-            disp_cfg["label"], float(lo), float(hi), float(start),
-            float(disp_cfg["step"]), key=f"cf_pc_{pc_model}_{name}",
-            format=disp_cfg["fmt"], help=disp_cfg["help"])
+    # -- 2. Capillary pressure -----------------------------------------------------
+    st.markdown('<div class="section-label">2 · CAPILLARY PRESSURE</div>',
+                unsafe_allow_html=True)
+    process = tp_inputs.get("process_type", "drainage")
+    pc_choices = pc_models_for_process(process)
+    tp_pc = tp_inputs["pc"]
+    if tp_pc["enabled"] and tp_pc["model"] in pc_choices:
+        pc_default = tp_pc["model"]
+    elif process == "imbibition" and "Skjaeveland" in pc_choices:
+        pc_default = "Skjaeveland"    # has the negative branch imbibition measures
+    else:
+        pc_default = pc_choices[0]
+    pc_model = st.selectbox(
+        "Capillary pressure model", pc_choices,
+        index=pc_choices.index(pc_default), key=f"cf_pc_model_{process}",
+        help="The curve the centrifuge measures. Prefilled from the "
+             "Two-Phase page when capillary pressure is on there.")
+    pc_cls = get_pc_model_class(pc_model)
+    pc_params = {}
+    cols = st.columns(max(1, len(pc_cls.parameter_names)))
+    for i, name in enumerate(pc_cls.parameter_names):
+        disp_cfg = pc_cls.param_display[name]
+        lo, hi = pc_cls.parameter_bounds[name]
+        start = (tp_pc["params"].get(name, pc_cls.defaults[name])
+                 if tp_pc["enabled"] and tp_pc["model"] == pc_model
+                 else pc_cls.defaults[name])
+        with cols[i]:
+            pc_params[name] = st.number_input(
+                disp_cfg["label"], float(lo), float(hi), float(start),
+                float(disp_cfg["step"]), key=f"cf_pc_{pc_model}_{name}",
+                format=disp_cfg["fmt"], help=disp_cfg["help"])
 
-# -- 3. Speed schedule ---------------------------------------------------------
-st.markdown('<div class="section-label">▌ 3 · SPEED SCHEDULE</div>',
-            unsafe_allow_html=True)
-DEFAULT_SCHEDULE = pd.DataFrame({
-    "Speed [rpm]": [500.0, 1000.0, 1500.0, 2500.0, 4000.0],
-    "Duration [h]": [3.0, 3.0, 3.0, 3.0, 3.0],
-})
-sched_df = st.data_editor(
-    DEFAULT_SCHEDULE, num_rows="dynamic", key="cf_schedule",
-    hide_index=True,
-    column_config={
-        "Speed [rpm]": st.column_config.NumberColumn(
-            min_value=1.0, max_value=50000.0, step=50.0, format="%g"),
-        "Duration [h]": st.column_config.NumberColumn(
-            min_value=0.01, max_value=500.0, step=0.5, format="%g"),
+    # -- 3. Speed schedule ---------------------------------------------------------
+    st.markdown('<div class="section-label">3 · SPEED SCHEDULE</div>',
+                unsafe_allow_html=True)
+    DEFAULT_SCHEDULE = pd.DataFrame({
+        "Speed [rpm]": [500.0, 1000.0, 1500.0, 2500.0, 4000.0],
+        "Duration [h]": [3.0, 3.0, 3.0, 3.0, 3.0],
     })
-sched_df = sched_df.dropna()
-schedule = [{"rpm": float(r["Speed [rpm]"]), "hours": float(r["Duration [h]"])}
-            for _, r in sched_df.iterrows()]
-
-with st.expander("Numerical settings", expanded=False):
-    n_cells = st.number_input(
-        "Grid cells along the core", 10, 200, 40, 10, key="cf_cells",
-        help="40 cells put the equilibrium saturation within about 0.002 "
-             "of the analytical value; 160 within 0.0001. Run time grows "
-             "roughly with the square of the cell count.")
-
-cf_inputs = copy.deepcopy({k: tp_inputs[k] for k in
-                           ("injected", "displaced", "S_inj_r", "S_disp_r",
-                            "kr")})
-cf_inputs.update({
-    "process_type": process,
-    "pc": {"enabled": True, "model": pc_model, "params": pc_params},
-    "core": {"L_cm": L_cm, "D_cm": D_cm, "A_cm2": A_cm2, "phi": phi,
-             "k_mD": k_mD},
-    "rotor": {"r_outer_cm": r2_cm},
-    "schedule": schedule,
-    "numerical": {"N_cells": int(n_cells)},
-})
-
-problems = check_inputs(cf_inputs)
-frame = experiment_frame(cf_inputs)
-if frame["imb"] and pc_model != "Skjaeveland":
-    st.markdown(
-        '<div class="warn-box">This Pc model has no negative branch, so '
-        'spinning cannot push in more of the wetting phase than spontaneous '
-        'imbibition does. Forced imbibition needs a model with a negative '
-        'branch, such as Skjaeveland.</div>', unsafe_allow_html=True)
-
-# Design preview: what each speed should reach at equilibrium.
-if not [p for p in problems if "denser" in p or "radius" in p]:
-    rho_w, rho_n = frame["rho_w"], frame["rho_n"]
-    rows = []
-    for s in schedule:
-        _, _, sw_eq = equilibrium_profile(cf_inputs, s["rpm"])
-        rows.append({
-            "Speed [rpm]": s["rpm"],
-            f"Pc at {frame['face']} face [mbar]": inlet_pc_mbar(
-                s["rpm"], r1_cm, r2_cm, rho_w, rho_n, process),
-            "Average S_w at equilibrium": sw_eq,
-            "Produced at equilibrium [ml]":
-                abs(sw_eq - frame["sw_initial"]) * PV_ml,
+    sched_df = st.data_editor(
+        DEFAULT_SCHEDULE, num_rows="dynamic", key="cf_schedule",
+        hide_index=True,
+        column_config={
+            "Speed [rpm]": st.column_config.NumberColumn(
+                min_value=1.0, max_value=50000.0, step=50.0, format="%g"),
+            "Duration [h]": st.column_config.NumberColumn(
+                min_value=0.01, max_value=500.0, step=0.5, format="%g"),
         })
-    if rows:
-        st.caption(f"At equilibrium each speed sets the capillary pressure "
-                   f"at the {frame['face']} face to "
-                   f"{'−' if frame['imb'] else ''}½·Δρ·ω²·(r₂² − r₁²). "
-                   f"Analytical values for this schedule and Pc curve:")
-        st.dataframe(pd.DataFrame(rows), hide_index=True,
-                     column_config={c: st.column_config.NumberColumn(
-                         format="%.4g") for c in rows[0]})
+    sched_df = sched_df.dropna()
+    schedule = [{"rpm": float(r["Speed [rpm]"]), "hours": float(r["Duration [h]"])}
+                for _, r in sched_df.iterrows()]
 
-for p in problems:
-    st.markdown(f'<div class="warn-box">{p}</div>', unsafe_allow_html=True)
+    with st.expander("Numerical settings", expanded=False):
+        n_cells = st.number_input(
+            "Grid cells along the core", 10, 200, 40, 10, key="cf_cells",
+            help="40 cells put the equilibrium saturation within about 0.002 "
+                 "of the analytical value; 160 within 0.0001. Run time grows "
+                 "roughly with the square of the cell count.")
 
-# -- Run, or interpret -------------------------------------------------------
-tab_sim, tab_pc, tab_hm = st.tabs([
-    "Simulate the experiment",
-    "Capillary pressure from equilibrium data",
-    "History matching (production vs time)"])
+    cf_inputs = copy.deepcopy({k: tp_inputs[k] for k in
+                               ("injected", "displaced", "S_inj_r", "S_disp_r",
+                                "kr")})
+    cf_inputs.update({
+        "process_type": process,
+        "pc": {"enabled": True, "model": pc_model, "params": pc_params},
+        "core": {"L_cm": L_cm, "D_cm": D_cm, "A_cm2": A_cm2, "phi": phi,
+                 "k_mD": k_mD},
+        "rotor": {"r_outer_cm": r2_cm},
+        "schedule": schedule,
+        "numerical": {"N_cells": int(n_cells)},
+    })
 
+    problems = check_inputs(cf_inputs)
+    frame = experiment_frame(cf_inputs)
+    if frame["imb"] and pc_model != "Skjaeveland":
+        st.markdown(
+            '<div class="warn-box">This Pc model has no negative branch, so '
+            'spinning cannot push in more of the wetting phase than spontaneous '
+            'imbibition does. Forced imbibition needs a model with a negative '
+            'branch, such as Skjaeveland.</div>', unsafe_allow_html=True)
+
+    # Design preview: what each speed should reach at equilibrium.
+    if not [p for p in problems if "denser" in p or "radius" in p]:
+        rho_w, rho_n = frame["rho_w"], frame["rho_n"]
+        rows = []
+        for s in schedule:
+            _, _, sw_eq = equilibrium_profile(cf_inputs, s["rpm"])
+            rows.append({
+                "Speed [rpm]": s["rpm"],
+                f"Pc at {frame['face']} face [mbar]": inlet_pc_mbar(
+                    s["rpm"], r1_cm, r2_cm, rho_w, rho_n, process),
+                "Average S_w at equilibrium": sw_eq,
+                "Produced at equilibrium [ml]":
+                    abs(sw_eq - frame["sw_initial"]) * PV_ml,
+            })
+        if rows:
+            st.caption(f"At equilibrium each speed sets the capillary pressure "
+                       f"at the {frame['face']} face to "
+                       f"{'−' if frame['imb'] else ''}½·Δρ·ω²·(r₂² − r₁²). "
+                       f"Analytical values for this schedule and Pc curve:")
+            st.dataframe(pd.DataFrame(rows), hide_index=True,
+                         column_config={c: st.column_config.NumberColumn(
+                             format="%.4g") for c in rows[0]})
+
+    for p in problems:
+        st.markdown(f'<div class="warn-box">{p}</div>', unsafe_allow_html=True)
+
+    # -- Run, or interpret -------------------------------------------------------
 fingerprint = json.dumps(cf_inputs, sort_keys=True, default=str)
 saved = st.session_state.get("cf_result")
 res = saved[1] if (saved and saved[0] == fingerprint) else None
@@ -286,7 +278,7 @@ res = saved[1] if (saved and saved[0] == fingerprint) else None
 
 def show_simulation(res):
     # -- Results -------------------------------------------------------------------
-    st.markdown('<div class="section-label">▌ RESULTS</div>',
+    st.markdown('<div class="section-label">RESULTS</div>',
                 unsafe_allow_html=True)
     last = res["steps"][-1]
     st.markdown(
@@ -304,7 +296,7 @@ def show_simulation(res):
                "equilibrium, from the Pc curve alone. The simulated curve "
                "approaches it if the step is long enough.")
 
-    st.markdown('<div class="section-label">▌ EQUILIBRIUM CHECK</div>',
+    st.markdown('<div class="section-label">EQUILIBRIUM CHECK</div>',
                 unsafe_allow_html=True)
     rows = []
     for s in res["steps"]:
@@ -339,7 +331,7 @@ def show_simulation(res):
 
     csv = pd.DataFrame({"time_h": res["t_h"], "speed_rpm": res["rpm_t"],
                         "produced_ml": res["prod_ml"], "Sw_avg": res["Sw_avg"]})
-    st.download_button("⬇  Download production record (.csv)",
+    st.download_button("Download production record (.csv)",
                        data=csv.to_csv(index=False).encode("utf-8"),
                        file_name="centrifuge_production.csv", mime="text/csv",
                        key="cf_dl")
@@ -427,7 +419,7 @@ def show_pc_interpretation(res):
                      default=str)
     stored = st.session_state.get("pcx_result")
     out = stored[1] if stored and stored[0] == key else None
-    if st.button("▶  Interpret capillary pressure", type="primary",
+    if st.button("Interpret capillary pressure", type="primary",
                  key="pcx_run"):
         with st.spinner("Fitting…"):
             inlet = {m: average_to_inlet(pc1, sw_avg, r1_cm, r2_cm, m,
@@ -589,6 +581,9 @@ def show_history_match(res):
         keep = np.isfinite(t_h) & np.isfinite(prod)
         t_h, prod = t_h[keep], prod[keep]
         sigma = sig_in if sig_in > 0 else None
+        if t_h.size<2 or t_h.min()<0 or np.any(np.diff(t_h)<=0):
+            st.error("Supply two or more valid rows with increasing, non-negative times.")
+            return
         if t_h.max() > sum(s["hours"] for s in schedule) + 1e-6:
             st.markdown('<div class="warn-box">The data run longer than '
                         'the speed schedule above. Extend the schedule '
@@ -632,7 +627,7 @@ def show_history_match(res):
     stored = st.session_state.get("hm_cf_result")
     out = stored[1] if stored and stored[0] == key else None
 
-    if st.button("▶  Run history matching", type="primary",
+    if st.button("Run history matching", type="primary",
                  key="hm_cf_run"):
         start = copy.deepcopy(cf_inputs)
         by_key = {p["key"]: p for p in table}
@@ -726,10 +721,10 @@ def show_history_match(res):
                           "color": "#E04848", "dash": "dash"})
     sw, pc = pc_curve(start)
     pc_curves.append({"x": sw, "y": pc, "name": "start",
-                      "color": "#9CA3AF", "dash": "dot", "width": 1.6})
+                      "color": "#53697C", "dash": "dot", "width": 1.6})
     sw, pc = pc_curve(fit["cf"])
     pc_curves.append({"x": sw, "y": pc, "name": "history match",
-                      "color": "#2DD4BF", "dash": "solid"})
+                      "color": "#006FBE", "dash": "solid"})
     show_chart(build_curve_chart(pc_curves, "Wetting saturation S_w  [-]",
                                  "Capillary pressure Pc  [mbar]",
                                  "Capillary pressure",
@@ -741,8 +736,8 @@ def show_history_match(res):
     kr_curves = []
     if truth_cf is not None:
         kr_curves += _kr_curves(truth_cf, "truth", "#E04848", "dash")
-    kr_curves += _kr_curves(start, "start", "#9CA3AF", "dot")
-    kr_curves += _kr_curves(fit["cf"], "history match", "#2DD4BF", "solid")
+    kr_curves += _kr_curves(start, "start", "#53697C", "dot")
+    kr_curves += _kr_curves(fit["cf"], "history match", "#006FBE", "solid")
     show_chart(build_curve_chart(kr_curves, "Wetting saturation S_w  [-]",
                                  "Relative permeability kr  [-]",
                                  "Relative permeability",
@@ -750,7 +745,7 @@ def show_history_match(res):
 
 
 with tab_sim:
-    run = st.button("▶  Run centrifuge simulation", type="primary",
+    run = st.button("Run centrifuge simulation", type="primary",
                     key="cf_run", disabled=bool(check_inputs(cf_inputs)))
     if run:
         with st.spinner("Spinning the core…"):

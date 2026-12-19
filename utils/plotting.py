@@ -3,10 +3,10 @@ Plotly chart builders for the two-phase calculator.
 
 Visual aesthetic mirrors PermCalc's existing inline charts:
     - white plot background on the dark page
-    - Courier New typography throughout
-    - teal  #2DD4BF for injected phase / primary data
-    - orange #FB923C for displaced phase / secondary data
-    - red   #DC2626 for reference / measured / target
+    - Segoe UI typography throughout
+    - teal  #006FBE for injected phase / primary data
+    - orange #BF6019 for displaced phase / secondary data
+    - red   #663998 for reference / measured / target
 
 Functions
 ---------
@@ -33,18 +33,18 @@ import streamlit as st
 
 
 # -- Style constants --------------------------------------------------------
-COLOR_INJ   = "#2DD4BF"
-COLOR_DISP  = "#FB923C"
-COLOR_REF   = "#DC2626"
-COLOR_AXIS  = "#0B1014"
-COLOR_GRID  = "#D1D5DB"
+COLOR_INJ   = "#006FBE"
+COLOR_DISP  = "#BF6019"
+COLOR_REF   = "#663998"
+COLOR_AXIS  = "#334D63"
+COLOR_GRID  = "#E0E7EF"
 COLOR_BG    = "#FFFFFF"
 COLOR_TITLE = "#111827"
 
-AXIS_TITLE_FONT = dict(color=COLOR_AXIS, family="Courier New", size=15)
-AXIS_TICK_FONT  = dict(color=COLOR_AXIS, family="Courier New", size=13)
-TITLE_FONT      = dict(family="Courier New", color=COLOR_TITLE, size=14)
-ANNOT_FONT      = dict(color=COLOR_REF, family="Courier New", size=12)
+AXIS_TITLE_FONT = dict(color=COLOR_AXIS, family="Segoe UI", size=15)
+AXIS_TICK_FONT  = dict(color=COLOR_AXIS, family="Segoe UI", size=13)
+TITLE_FONT      = dict(family="Segoe UI", color=COLOR_TITLE, size=14)
+ANNOT_FONT      = dict(color=COLOR_REF, family="Segoe UI", size=12)
 
 
 # -- Shared layout ----------------------------------------------------------
@@ -73,11 +73,11 @@ def _apply_layout(fig, x_title, y_title, x_range, y_range, title,
         ),
         plot_bgcolor=COLOR_BG,
         paper_bgcolor=COLOR_BG,
-        font=dict(family="Courier New"),
+        font=dict(family="Segoe UI"),
         height=height,
         margin=dict(l=80, r=40, t=50, b=70),
         showlegend=showlegend,
-        legend=dict(font=dict(family="Courier New", color=COLOR_AXIS, size=12),
+        legend=dict(font=dict(family="Segoe UI", color=COLOR_AXIS, size=12),
                     bgcolor="rgba(255,255,255,0.7)",
                     x=0.02, y=0.98, xanchor="left", yanchor="top"),
     )
@@ -104,14 +104,14 @@ def build_kr_chart(kr_data, inj_name="Injected", disp_name="Displaced"):
         x=kr_data["S_inj_r"],
         line=dict(color=COLOR_AXIS, width=1, dash="dot"),
         annotation_text=f"S_r,inj={kr_data['S_inj_r']:.2f}",
-        annotation_font=dict(color=COLOR_AXIS, family="Courier New", size=11),
+        annotation_font=dict(color=COLOR_AXIS, family="Segoe UI", size=11),
         annotation_position="top",
     )
     fig.add_vline(
         x=1.0 - kr_data["S_disp_r"],
         line=dict(color=COLOR_AXIS, width=1, dash="dot"),
         annotation_text=f"1-S_r,disp={1 - kr_data['S_disp_r']:.2f}",
-        annotation_font=dict(color=COLOR_AXIS, family="Courier New", size=11),
+        annotation_font=dict(color=COLOR_AXIS, family="Segoe UI", size=11),
         annotation_position="top",
     )
     y_max = max(
@@ -218,7 +218,7 @@ def build_pc_chart(pc_data, S_inj_r, S_disp_r):
             line=dict(color=COLOR_AXIS, width=1, dash="dot"),
             annotation_text="Pc = 0",
             annotation_font=dict(color=COLOR_AXIS,
-                                 family="Courier New", size=11),
+                                 family="Segoe UI", size=11),
             annotation_position="right",
         )
 
@@ -316,7 +316,7 @@ def build_profile_animation(results):
             active=0,
             currentvalue=dict(
                 prefix="t = ",
-                font=dict(family="Courier New", color=COLOR_AXIS, size=12),
+                font=dict(family="Segoe UI", color=COLOR_AXIS, size=12),
             ),
             pad=dict(t=40),
             steps=[
@@ -373,7 +373,7 @@ def build_history_match_chart(measured_t_min, measured_dp_mbar, sim_results):
             line=dict(color=COLOR_AXIS, width=1, dash="dot"),
             annotation_text=f"BT at {bt_time:.2f} min",
             annotation_font=dict(color=COLOR_AXIS,
-                                 family="Courier New", size=11),
+                                 family="Segoe UI", size=11),
             annotation_position="top right",
         )
     x_max = max(float(sim_t[-1]), float(np.max(measured_t)))
@@ -391,11 +391,18 @@ def build_history_match_chart(measured_t_min, measured_dp_mbar, sim_results):
 
 # -- HTML conversion + optional autoplay ------------------------------------
 def render_chart_html(fig, autoplay=False):
+    import os
+    fig.update_layout(font_family="Segoe UI, Arial, sans-serif",paper_bgcolor="#ffffff",
+                      plot_bgcolor="#ffffff",hoverlabel=dict(bgcolor="white",font_color="#193448"),
+                      title_font=dict(size=15,color="#172f46",family="Segoe UI, Arial"))
+    fig.update_xaxes(gridcolor="#E0E7EF",automargin=True)
+    fig.update_yaxes(gridcolor="#E0E7EF",automargin=True)
     html_str = pio.to_html(
         fig,
-        include_plotlyjs="cdn",
+        include_plotlyjs="cdn" if os.environ.get("CORE_FLOOD_CDN")=="1" else True,
+        auto_play=False,
         full_html=False,
-        config={"displayModeBar": False, "responsive": True},
+        config={"displayModeBar": "hover","displaylogo":False, "responsive": True},
     )
     if autoplay:
         html_str += """
@@ -419,7 +426,7 @@ def render_chart_html(fig, autoplay=False):
 })();
 </script>
 """
-    return html_str
+    return "<style>body{margin:0;background:#fff}</style>"+html_str
 
 
 def show_chart(fig, height, autoplay=False):

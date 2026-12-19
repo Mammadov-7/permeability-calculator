@@ -88,17 +88,21 @@ from utils.plotting import (
 )
 
 # ── Page config ─────────────────────────────────────────────────────────────
-st.set_page_config(
-    page_title="CoreFlood Lab — Two-Phase",
-    page_icon="🛢️",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
 from utils.maintenance import maintenance_gate
 maintenance_gate()
-inject_shared_css()
-render_header("CoreFlood Lab — Two-Phase (Relative Permeability)")
-
+from utils.studio import parameter_label, validate_record
+from utils.studio import viewer
+for _field,_value in st.session_state.get("_studio_memory",{}).items():
+    if _field not in st.session_state:
+        st.session_state[_field]=_value
+title_box, action = st.columns([3,1],vertical_alignment="center")
+with title_box:
+    render_header("CoreFlood Lab — Two-phase flow")
+workspace,setup,tab_inv,tab_fwd,record=st.tabs(["Workspace","Experiment setup","Inverse fit","Detailed plots","Run record"])
+with setup:
+    fluids,rock,relative,capillary,library=st.tabs(["Fluids & process","Core & operating conditions","Relative permeability","Capillary pressure","Phase library"])
+with library:
+    io_buttons()
 
 def _inputs_hash(d: dict) -> str:
     """Short stable hash of the inputs dict for stale-results detection."""
@@ -106,11 +110,6 @@ def _inputs_hash(d: dict) -> str:
         json.dumps(d, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()[:10]
 
-
-# ── Phase library expander ──────────────────────────────────────────────────
-with st.expander("Phase library (download / upload custom phases)",
-                 expanded=False):
-    io_buttons()
 
 # ════════════════════════════════════════════════════════════════════════════
 # PROCESS TYPE  (Phase 2.4)
@@ -181,423 +180,427 @@ def _swap_phase_picker_state():
         st.session_state.pop(k, None)
 
 
-st.markdown('<div class="section-label">▌ PROCESS TYPE</div>',
-            unsafe_allow_html=True)
-
-col_pt_lbl, col_pt_sel = st.columns([1.2, 2.8])
-with col_pt_lbl:
-    st.markdown('<div class="row-label">Process</div>',
+with fluids:
+    st.markdown('<div class="section-label">PROCESS TYPE</div>',
                 unsafe_allow_html=True)
-with col_pt_sel:
-    process_type = st.radio(
-        "Process type",
-        options=["drainage", "imbibition"],
-        index=0,
-        key="process_type",
-        horizontal=True,
-        label_visibility="collapsed",
-        on_change=_swap_phase_picker_state,
-        help=(
-            "• drainage — the non-wetting phase (e.g. gas, or oil in a "
-            "water-wet rock) invades a core initially saturated with the "
-            "wetting phase. Pc > 0 throughout; use Brooks-Corey or van "
-            "Genuchten.\n"
-            "• imbibition — the wetting phase (e.g. brine or water) "
-            "invades a core at maximum non-wetting saturation. Pc can go "
-            "negative in mixed-wet systems; use Skjaeveland."
-        ),
-    )
 
-# Small info card explaining what the phase-picker labels mean under
-# each process. Sits directly under the radio to catch the user's eye
-# at the moment they'd otherwise be confused by the swap.
-if process_type == "drainage":
-    st.markdown(
-        '<div class="info-box">Under <b>drainage</b>, the '
-        '<i>injected phase</i> is the <b>non-wetting</b> fluid '
-        '(e.g. gas, or oil in a water-wet rock) and the <i>displaced '
-        'phase</i> is the <b>wetting</b> fluid (e.g. brine or water). '
-        'Capillary pressure is strictly positive; the invading phase '
-        'must exceed the entry pressure to enter each pore throat.</div>',
-        unsafe_allow_html=True,
-    )
-else:
-    st.markdown(
-        '<div class="info-box">Under <b>imbibition</b>, the '
-        '<i>injected phase</i> is the <b>wetting</b> fluid (e.g. brine '
-        'or water) and the <i>displaced phase</i> is the '
-        '<b>non-wetting</b> fluid (e.g. oil or gas). Capillary pressure '
-        'can be negative in '
-        'mixed-wet saturation ranges; use the Skjaeveland Pc model to '
-        'capture wettability transitions.</div>',
-        unsafe_allow_html=True,
-    )
-
-# ── Phase selection ─────────────────────────────────────────────────────────
-# Labels reflect the wettability role established by process_type. Defaults
-# are only used on first render (no _PHASE_KEY_* in session_state); on
-# subsequent process-type toggles, _swap_phase_picker_state has already
-# updated session_state to preserve the user's fluid choices.
-st.markdown('<div class="section-label">▌ PHASE SELECTION</div>',
-            unsafe_allow_html=True)
-if process_type == "drainage":
-    inj_column_label  = "Injected (non-wetting) phase"
-    disp_column_label = "Displaced (wetting) phase"
-else:
-    inj_column_label  = "Injected (wetting) phase"
-    disp_column_label = "Displaced (non-wetting) phase"
-
-col_inj, col_res = st.columns(2)
-with col_inj:
-    st.markdown(f'<div class="group-label">{inj_column_label}</div>',
-                unsafe_allow_html=True)
-    injected = phase_picker("inj", default=_DEFAULT_INJ_DRAINAGE)
-with col_res:
-    st.markdown(f'<div class="group-label">{disp_column_label}</div>',
-                unsafe_allow_html=True)
-    displaced = phase_picker("disp", default=_DEFAULT_DISP_DRAINAGE)
-
-# Two liquids (oil/water) or a gas and a liquid are both normal
-# relative-permeability pairs. Two gases are not: gases mix in any
-# proportion, so there is no interface and no two-phase flow for kr to
-# describe.
-if injected["type"] == "gas" and displaced["type"] == "gas":
-    st.markdown(
-        '<div class="warn-box">⚠ Both phases are gases. Gases are '
-        'miscible, so they do not form two separate phases and kr does '
-        'not apply — check the phase selection.</div>',
-        unsafe_allow_html=True,
-    )
-
-# ── Saturation endpoints ────────────────────────────────────────────────────
-st.markdown('<div class="section-label">▌ SATURATION ENDPOINTS</div>',
-            unsafe_allow_html=True)
-col_si, col_sd = st.columns(2)
-with col_si:
-    st.markdown(f'<div class="group-label">{inj_column_label}</div>',
-                unsafe_allow_html=True)
-    s_inj_r_val, s_inj_r_u = input_row(
-        "S_r (residual)", 0.0, POROSITY_TO_FRACTION,
-        "s_inj_r", default_unit="fraction",
-        help="Residual saturation of the injected phase; kr_inj = 0 "
-             "at and below this saturation. Under imbibition this "
-             "equals the connate water saturation S_wr.",
-    )
-with col_sd:
-    st.markdown(f'<div class="group-label">{disp_column_label}</div>',
-                unsafe_allow_html=True)
-    s_disp_r_val, s_disp_r_u = input_row(
-        "S_r (residual)", 0.20, POROSITY_TO_FRACTION,
-        "s_disp_r", default_unit="fraction",
-        help="Residual saturation of the displaced phase that cannot "
-             "be swept by injection. Under imbibition this equals the "
-             "residual oil / non-wetting saturation S_or.",
-    )
-s_inj_r  = convert(s_inj_r_val,  s_inj_r_u,  POROSITY_TO_FRACTION)
-s_disp_r = convert(s_disp_r_val, s_disp_r_u, POROSITY_TO_FRACTION)
-mobile_range = 1.0 - s_inj_r - s_disp_r
-
-# ── Relative permeability model + parameters (initial guesses) ──────────────
-st.markdown('<div class="section-label">▌ RELATIVE PERMEABILITY MODEL '
-            '(initial guesses for Inverse)</div>',
-            unsafe_allow_html=True)
-
-# Model dropdown as first row.
-col_m_lbl, col_m_sel = st.columns([1.2, 2.8])
-with col_m_lbl:
-    st.markdown('<div class="row-label">Model</div>',
-                unsafe_allow_html=True)
-with col_m_sel:
-    selected_model_name = st.selectbox(
-        "Model", KR_MODEL_CHOICES, index=0,
-        key="kr_model", label_visibility="collapsed",
-        help=(
-            "• Corey — 4 parameters (kr_max and n per phase). Industry "
-            "default, physically legible, well-constrained by transient "
-            "data.\n"
-            "• LET — 8 parameters (kr_max, L, E, T per phase). More "
-            "flexible; needed for wettability-altered or non-Corey rocks. "
-            "The inverse problem is meaningfully harder; expect broader "
-            "parameter uncertainty from single-rate transient data.\n"
-            "Both models are process-type-agnostic: the same parameter "
-            "set represents kr under either drainage or imbibition, "
-            "with 'injected' relabeled per the process."
-        ),
-    )
-model_cls   = get_model_class(selected_model_name)
-param_names = list(model_cls.parameter_names)
-
-# Parameter fields, two-column layout by phase, using each model's defaults
-# and display metadata. Widget keys are param-name scoped so state carries
-# over sensibly when the user switches between models that share names
-# (e.g. kr_inj_max exists in both Corey and LET).
-kr_param_values = {}
-col_ki, col_kd = st.columns(2)
-with col_ki:
-    st.markdown(f'<div class="group-label">{inj_column_label}</div>',
-                unsafe_allow_html=True)
-    for name in model_cls.injected_param_names:
-        disp = model_cls.param_display[name]
-        lo, hi = model_cls.parameter_bounds[name]
-        kr_param_values[name] = dim_row(
-            disp["label"], model_cls.defaults[name], f"kr_{name}",
-            min_value=lo, max_value=hi,
-            step=disp["step"], fmt=disp["fmt"],
-            help=disp["help"],
-        )
-with col_kd:
-    st.markdown(f'<div class="group-label">{disp_column_label}</div>',
-                unsafe_allow_html=True)
-    for name in model_cls.displaced_param_names:
-        disp = model_cls.param_display[name]
-        lo, hi = model_cls.parameter_bounds[name]
-        kr_param_values[name] = dim_row(
-            disp["label"], model_cls.defaults[name], f"kr_{name}",
-            min_value=lo, max_value=hi,
-            step=disp["step"], fmt=disp["fmt"],
-            help=disp["help"],
+    col_pt_lbl, col_pt_sel = st.columns([1.2, 2.8])
+    with col_pt_lbl:
+        st.markdown('<div class="row-label">Process</div>',
+                    unsafe_allow_html=True)
+    with col_pt_sel:
+        process_type = st.radio(
+            "Process type",
+            options=["drainage", "imbibition"],
+            index=0,
+            key="process_type",
+            horizontal=True,
+            label_visibility="collapsed",
+            on_change=_swap_phase_picker_state,
+            help=(
+                "• drainage — the non-wetting phase (e.g. gas, or oil in a "
+                "water-wet rock) invades a core initially saturated with the "
+                "wetting phase. Pc > 0 throughout; use Brooks-Corey or van "
+                "Genuchten.\n"
+                "• imbibition — the wetting phase (e.g. brine or water) "
+                "invades a core at maximum non-wetting saturation. Pc can go "
+                "negative in mixed-wet systems; use Skjaeveland."
+            ),
         )
 
-# ── Capillary pressure ──────────────────────────────────────────────────────
-# Pc-model dropdown is filtered by process_type so the user cannot pick
-# a drainage model (BC, vG) under imbibition or an imbibition model
-# (Skjaeveland) under drainage. If the previously selected model becomes
-# invalid after a process-type toggle, we reset the widget key so it
-# picks up the first valid model as its default.
-st.markdown('<div class="section-label">▌ CAPILLARY PRESSURE</div>',
-            unsafe_allow_html=True)
-pc_enabled = st.checkbox(
-    "Include capillary pressure",
-    value=False, key="pc_enabled",
-    help="When enabled, the simulator includes a capillary-diffusion "
-         "term that smooths the saturation front. Each forward call "
-         "becomes significantly slower. Under imbibition the "
-         "capillary drive is what makes spontaneous imbibition "
-         "physically realistic, so leaving Pc on is standard there.",
-)
+    # Small info card explaining what the phase-picker labels mean under
+    # each process. Sits directly under the radio to catch the user's eye
+    # at the moment they'd otherwise be confused by the swap.
+    if process_type == "drainage":
+        st.markdown(
+            '<div class="info-box">Under <b>drainage</b>, the '
+            '<i>injected phase</i> is the <b>non-wetting</b> fluid '
+            '(e.g. gas, or oil in a water-wet rock) and the <i>displaced '
+            'phase</i> is the <b>wetting</b> fluid (e.g. brine or water). '
+            'Capillary pressure is strictly positive; the invading phase '
+            'must exceed the entry pressure to enter each pore throat.</div>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            '<div class="info-box">Under <b>imbibition</b>, the '
+            '<i>injected phase</i> is the <b>wetting</b> fluid (e.g. brine '
+            'or water) and the <i>displaced phase</i> is the '
+            '<b>non-wetting</b> fluid (e.g. oil or gas). Capillary pressure '
+            'can be negative in '
+            'mixed-wet saturation ranges; use the Skjaeveland Pc model to '
+            'capture wettability transitions.</div>',
+            unsafe_allow_html=True,
+        )
 
-# Compute the valid Pc-model list once per process type.
-_valid_pc_models = pc_models_for_process(process_type)
+    # ── Phase selection ─────────────────────────────────────────────────────────
+    # Labels reflect the wettability role established by process_type. Defaults
+    # are only used on first render (no _PHASE_KEY_* in session_state); on
+    # subsequent process-type toggles, _swap_phase_picker_state has already
+    # updated session_state to preserve the user's fluid choices.
+    st.markdown('<div class="section-label">PHASE SELECTION</div>',
+                unsafe_allow_html=True)
+    if process_type == "drainage":
+        inj_column_label  = "Injected (non-wetting) phase"
+        disp_column_label = "Displaced (wetting) phase"
+    else:
+        inj_column_label  = "Injected (wetting) phase"
+        disp_column_label = "Displaced (non-wetting) phase"
 
-# If a stale Pc model is stored under session_state from a prior process
-# type, force the widget to reset to a valid choice before it renders.
-if ("pc_model" in st.session_state
-        and st.session_state["pc_model"] not in _valid_pc_models):
-    st.session_state.pop("pc_model", None)
+    col_inj, col_res = st.columns(2)
+    with col_inj:
+        st.markdown(f'<div class="group-label">{inj_column_label}</div>',
+                    unsafe_allow_html=True)
+        injected = phase_picker("inj", default=_DEFAULT_INJ_DRAINAGE)
+    with col_res:
+        st.markdown(f'<div class="group-label">{disp_column_label}</div>',
+                    unsafe_allow_html=True)
+        displaced = phase_picker("disp", default=_DEFAULT_DISP_DRAINAGE)
 
-selected_pc_model_name = _valid_pc_models[0]  # sensible default when Pc off
-pc_param_values        = {}
-pc_param_names         = []
+    # Two liquids (oil/water) or a gas and a liquid are both normal
+    # relative-permeability pairs. Two gases are not: gases mix in any
+    # proportion, so there is no interface and no two-phase flow for kr to
+    # describe.
+    if injected["type"] == "gas" and displaced["type"] == "gas":
+        st.markdown(
+            '<div class="warn-box">Both phases are gases. Gases are '
+            'miscible, so they do not form two separate phases and kr does '
+            'not apply — check the phase selection.</div>',
+            unsafe_allow_html=True,
+        )
 
-if pc_enabled:
+    # ── Saturation endpoints ────────────────────────────────────────────────────
+    st.markdown('<div class="section-label">SATURATION ENDPOINTS</div>',
+                unsafe_allow_html=True)
+    col_si, col_sd = st.columns(2)
+    with col_si:
+        st.markdown(f'<div class="group-label">{inj_column_label}</div>',
+                    unsafe_allow_html=True)
+        s_inj_r_val, s_inj_r_u = input_row(
+            "S_r (residual)", 0.0, POROSITY_TO_FRACTION,
+            "s_inj_r", default_unit="fraction",
+            help="Residual saturation of the injected phase; kr_inj = 0 "
+                 "at and below this saturation. Under imbibition this "
+                 "equals the connate water saturation S_wr.",
+        )
+    with col_sd:
+        st.markdown(f'<div class="group-label">{disp_column_label}</div>',
+                    unsafe_allow_html=True)
+        s_disp_r_val, s_disp_r_u = input_row(
+            "S_r (residual)", 0.20, POROSITY_TO_FRACTION,
+            "s_disp_r", default_unit="fraction",
+            help="Residual saturation of the displaced phase that cannot "
+                 "be swept by injection. Under imbibition this equals the "
+                 "residual oil / non-wetting saturation S_or.",
+        )
+    s_inj_r  = convert(s_inj_r_val,  s_inj_r_u,  POROSITY_TO_FRACTION)
+    s_disp_r = convert(s_disp_r_val, s_disp_r_u, POROSITY_TO_FRACTION)
+    mobile_range = 1.0 - s_inj_r - s_disp_r
+
+with relative:
+    # ── Relative permeability model + parameters (initial guesses) ──────────────
+    st.markdown('<div class="section-label">RELATIVE PERMEABILITY MODEL '
+                '(initial guesses for Inverse)</div>',
+                unsafe_allow_html=True)
+
+    # Model dropdown as first row.
     col_m_lbl, col_m_sel = st.columns([1.2, 2.8])
     with col_m_lbl:
         st.markdown('<div class="row-label">Model</div>',
                     unsafe_allow_html=True)
     with col_m_sel:
-        selected_pc_model_name = st.selectbox(
-            "Pc model", _valid_pc_models, index=0,
-            key="pc_model", label_visibility="collapsed",
+        selected_model_name = st.selectbox(
+            "Model", KR_MODEL_CHOICES, index=0,
+            key="kr_model", label_visibility="collapsed",
             help=(
-                "Filtered by PROCESS TYPE. Under drainage, Brooks-Corey "
-                "(sharp entry threshold, industry default) or van "
-                "Genuchten (smooth transition, Mualem-linked m = 1 − "
-                "1/n, preferred for wettability-altered rocks). Under "
-                "imbibition, Skjaeveland (mixed-wet, Pc can cross zero "
-                "into negative values to capture wettability "
-                "transitions)."
+                "• Corey — 4 parameters (kr_max and n per phase). Industry "
+                "default, physically legible, sometimes poorly constrained by pressure "
+                "data.\n"
+                "• LET — 8 parameters (kr_max, L, E, T per phase). More "
+                "flexible; needed for wettability-altered or non-Corey rocks. "
+                "The inverse problem is meaningfully harder; expect broader "
+                "parameter uncertainty from single-rate transient data.\n"
+                "Both models are process-type-agnostic: the same parameter "
+                "set represents kr under either drainage or imbibition, "
+                "with 'injected' relabeled per the process."
             ),
         )
-    pc_model_cls   = get_pc_model_class(selected_pc_model_name)
-    pc_param_names = list(pc_model_cls.parameter_names)
+    model_cls   = get_model_class(selected_model_name)
+    param_names = list(model_cls.parameter_names)
 
-    # Contextual note describing how well the chosen (process_type,
-    # Pc-model) combination matches standard published practice. All
-    # six combinations are physically simulable — the solver and
-    # normalization branch on process_type, not on model — but some
-    # pairings are more common than others and this note flags the
-    # ones that need a wettability caveat. Uses .info-box for neutral
-    # notes and .warn-box for pairings that risk missing important
-    # physics if the user hasn't thought about them.
-    _pair = (process_type, selected_pc_model_name)
-    if _pair == ("drainage", "Brooks-Corey"):
-        _pc_note = (
-            '<div class="info-box">Standard drainage combination — '
-            'Brooks-Corey with a sharp entry-pressure threshold. '
-            'Industry default for water-wet sandstones and consolidated '
-            'reservoir rocks.</div>'
-        )
-    elif _pair == ("drainage", "van Genuchten"):
-        _pc_note = (
-            '<div class="info-box">Standard drainage combination — '
-            'van Genuchten with a smooth (thresholdless) Pc rise. '
-            'Preferred over Brooks-Corey for carbonates, tight rocks, '
-            'and wettability-transitional systems where the entry-'
-            'pressure step in BC doesn\'t match measured data.</div>'
-        )
-    elif _pair == ("drainage", "Skjaeveland"):
-        _pc_note = (
-            '<div class="warn-box">⚠ Unusual combination — Skjaeveland '
-            'is designed for imbibition where Pc can cross zero in '
-            'mixed-wet systems. Under drainage its two-term form can '
-            'still be tuned to a positive-only curve by setting '
-            '<code>c_o</code> close to zero, but published practice '
-            'uses Brooks-Corey or van Genuchten for drainage. Only '
-            'select this if you have a specific reason (e.g. '
-            'benchmarking against a Skjaeveland-parameterized dataset '
-            'that includes drainage cycles).</div>'
-        )
-    elif _pair == ("imbibition", "Brooks-Corey"):
-        _pc_note = (
-            '<div class="warn-box">⚠ Brooks-Corey under imbibition '
-            'produces a strictly positive Pc, valid only for <b>strongly '
-            'water-wet</b> imbibition where the wetting phase never '
-            'encounters oil-wet pore fractions. If the rock has any '
-            'wettability alteration (aged sandstones, most carbonates), '
-            'Pc crosses zero during imbibition and BC will miss that '
-            'physics — use Skjaeveland instead.</div>'
-        )
-    elif _pair == ("imbibition", "van Genuchten"):
-        _pc_note = (
-            '<div class="warn-box">⚠ van Genuchten under imbibition '
-            'produces a strictly positive Pc, valid only for <b>strongly '
-            'water-wet</b> imbibition. Smoother than Brooks-Corey near '
-            'the endpoint. If the rock is mixed-wet or oil-wet, Pc '
-            'crosses zero during imbibition and vG will miss that '
-            'physics — use Skjaeveland instead.</div>'
-        )
-    elif _pair == ("imbibition", "Skjaeveland"):
-        _pc_note = (
-            '<div class="info-box">Standard imbibition combination — '
-            'Skjaeveland\'s two-term form (positive water-wet '
-            'contribution plus negative oil-wet contribution) captures '
-            'wettability transitions in mixed-wet systems. Set '
-            '<code>c_o</code> close to zero for a strongly water-wet '
-            'imbibition; increase |<code>c_o</code>| to represent '
-            'progressive oil-wet character.</div>'
-        )
-    else:
-        _pc_note = ""
-    if _pc_note:
-        st.markdown(_pc_note, unsafe_allow_html=True)
-
-    n_cols = min(2, len(pc_param_names))
-    cols = st.columns(n_cols)
-    for i, name in enumerate(pc_param_names):
-        with cols[i % n_cols]:
-            disp = pc_model_cls.param_display[name]
-            lo, hi = pc_model_cls.parameter_bounds[name]
-            pc_param_values[name] = dim_row(
-                disp["label"], pc_model_cls.defaults[name], f"pc_{name}",
+    # Parameter fields, two-column layout by phase, using each model's defaults
+    # and display metadata. Widget keys are param-name scoped so state carries
+    # over sensibly when the user switches between models that share names
+    # (e.g. kr_inj_max exists in both Corey and LET).
+    kr_param_values = {}
+    col_ki, col_kd = st.columns(2)
+    with col_ki:
+        st.markdown(f'<div class="group-label">{inj_column_label}</div>',
+                    unsafe_allow_html=True)
+        for name in model_cls.injected_param_names:
+            disp = model_cls.param_display[name]
+            lo, hi = model_cls.parameter_bounds[name]
+            kr_param_values[name] = dim_row(
+                disp["label"], model_cls.defaults[name], f"kr_{name}",
+                min_value=lo, max_value=hi,
+                step=disp["step"], fmt=disp["fmt"],
+                help=disp["help"],
+            )
+    with col_kd:
+        st.markdown(f'<div class="group-label">{disp_column_label}</div>',
+                    unsafe_allow_html=True)
+        for name in model_cls.displaced_param_names:
+            disp = model_cls.param_display[name]
+            lo, hi = model_cls.parameter_bounds[name]
+            kr_param_values[name] = dim_row(
+                disp["label"], model_cls.defaults[name], f"kr_{name}",
                 min_value=lo, max_value=hi,
                 step=disp["step"], fmt=disp["fmt"],
                 help=disp["help"],
             )
 
-# ── Rock & core geometry ────────────────────────────────────────────────────
-st.markdown('<div class="section-label">▌ ROCK & CORE GEOMETRY</div>',
-            unsafe_allow_html=True)
-L_val, L_u     = input_row("Length L",         10.0,  LENGTH_TO_CM,
-                           "core_L", default_unit="cm")
-D_val, D_u     = input_row("Diameter D",       3.8,   LENGTH_TO_CM,
-                           "core_D", default_unit="cm")
-phi_val, phi_u = input_row("Porosity φ",       20.0,  POROSITY_TO_FRACTION,
-                           "core_phi", default_unit="%")
-k_val, k_u     = input_row("Absolute perm. k", 100.0, PERMEABILITY_TO_MD,
-                           "core_k", default_unit="mD")
-L_cm  = convert(L_val,   L_u,   LENGTH_TO_CM)
-D_cm  = convert(D_val,   D_u,   LENGTH_TO_CM)
-phi   = convert(phi_val, phi_u, POROSITY_TO_FRACTION)
-k_mD  = convert(k_val,   k_u,   PERMEABILITY_TO_MD)
-A_cm2 = math.pi * (D_cm ** 2) / 4.0
-
-# ── Operating conditions ────────────────────────────────────────────────────
-st.markdown('<div class="section-label">▌ OPERATING CONDITIONS</div>',
-            unsafe_allow_html=True)
-c1, c2, c3, c4 = st.columns([1.2, 1.5, 0.5, 0.5])
-with c1:
-    st.markdown('<div class="row-label">Injection rate q</div>',
+with capillary:
+    # ── Capillary pressure ──────────────────────────────────────────────────────
+    # Pc-model dropdown is filtered by process_type so the user cannot pick
+    # a drainage model (BC, vG) under imbibition or an imbibition model
+    # (Skjaeveland) under drainage. If the previously selected model becomes
+    # invalid after a process-type toggle, we reset the widget key so it
+    # picks up the first valid model as its default.
+    st.markdown('<div class="section-label">CAPILLARY PRESSURE</div>',
                 unsafe_allow_html=True)
-with c2:
-    q_val = st.number_input("Injection rate", value=1.0, key="q_val",
-                            label_visibility="collapsed", format="%g")
-with c3:
-    q_vol_u = st.selectbox("vol", list(VOLUME_TO_ML.keys()), index=0,
-                           key="q_vol_u", label_visibility="collapsed")
-with c4:
-    q_time_u = st.selectbox("time", list(TIME_TO_MIN.keys()), index=1,
-                            key="q_time_u", label_visibility="collapsed")
-q_ml_min = convert_injection_rate(q_val, q_vol_u, q_time_u)
-p_back_val, p_back_u   = input_row("Back pressure P_out", 1.0,
-                                   PRESSURE_TO_BAR, "op_pback",
-                                   default_unit="bar")
-t_total_val, t_total_u = input_row("Total time", 60.0, TIME_TO_MIN,
-                                   "op_ttotal", default_unit="min")
-p_back_bar  = convert(p_back_val,  p_back_u,  PRESSURE_TO_BAR)
-t_total_min = convert(t_total_val, t_total_u, TIME_TO_MIN)
-
-# Temperature: used only by the fluid check below. The solver is
-# incompressible with constant properties, so it is not part of the
-# inputs dict and changing it does not mark results as stale.
-c1, c2, c3 = st.columns([1.2, 1.5, 1])
-with c1:
-    st.markdown('<div class="row-label">Temperature</div>',
-                unsafe_allow_html=True)
-with c2:
-    T_val = st.number_input(
-        "Temperature", value=20.0, key="tp_T_val", format="%g",
-        label_visibility="collapsed",
-        help="Used only to check the phases' state and viscosity "
-             "against the reference equation (CoolProp). The simulator "
-             "uses the constant density and viscosity entered above.",
+    pc_enabled = st.toggle(
+        "Include capillary pressure",
+        value=False, key="pc_enabled",
+        help="When enabled, the simulator includes a capillary-diffusion "
+             "term that smooths the saturation front. Each forward call "
+             "becomes significantly slower. Under imbibition the "
+             "capillary drive is what makes spontaneous imbibition "
+             "physically realistic, so leaving Pc on is standard there.",
     )
-with c3:
-    T_unit = st.selectbox("Temperature unit", TEMPERATURE_UNITS,
-                          index=TEMPERATURE_UNITS.index("°C"),
-                          key="tp_T_unit", label_visibility="collapsed")
 
-# ── Fluid state and viscosity check ─────────────────────────────────────────
-# The solver uses each phase's viscosity only through kr / μ, so a wrong
-# viscosity moves the fitted kr endpoint by the same factor. Check both
-# phases against the reference equation at back-pressure and temperature.
-try:
-    _T_K = convert_temperature(T_val, T_unit)
-except ValueError:
-    _T_K = None
-_diss = None
-if _T_K is not None and _T_K > 0 and p_back_bar > 0:
-    _fc_rows, _fc_warnings = fluid_check(
-        [("injected", injected), ("displaced", displaced)],
-        p_back_bar * 1e5, _T_K)
-    for _w in _fc_warnings:
-        st.markdown(f'<div class="warn-box">⚠ {_w}</div>',
+    # Compute the valid Pc-model list once per process type.
+    _valid_pc_models = pc_models_for_process(process_type)
+
+    # If a stale Pc model is stored under session_state from a prior process
+    # type, force the widget to reset to a valid choice before it renders.
+    if ("pc_model" in st.session_state
+            and st.session_state["pc_model"] not in _valid_pc_models):
+        st.session_state.pop("pc_model", None)
+
+    selected_pc_model_name = _valid_pc_models[0]  # sensible default when Pc off
+    pc_param_values        = {}
+    pc_param_names         = []
+
+    if pc_enabled:
+        col_m_lbl, col_m_sel = st.columns([1.2, 2.8])
+        with col_m_lbl:
+            st.markdown('<div class="row-label">Model</div>',
+                        unsafe_allow_html=True)
+        with col_m_sel:
+            selected_pc_model_name = st.selectbox(
+                "Pc model", _valid_pc_models, index=0,
+                key="pc_model", label_visibility="collapsed",
+                help=(
+                    "Filtered by PROCESS TYPE. Under drainage, Brooks-Corey "
+                    "(sharp entry threshold, industry default) or van "
+                    "Genuchten (smooth transition, Mualem-linked m = 1 − "
+                    "1/n, preferred for wettability-altered rocks). Under "
+                    "imbibition, Skjaeveland (mixed-wet, Pc can cross zero "
+                    "into negative values to capture wettability "
+                    "transitions)."
+                ),
+            )
+        pc_model_cls   = get_pc_model_class(selected_pc_model_name)
+        pc_param_names = list(pc_model_cls.parameter_names)
+
+        # Contextual note describing how well the chosen (process_type,
+        # Pc-model) combination matches standard published practice. All
+        # six combinations are physically simulable — the solver and
+        # normalization branch on process_type, not on model — but some
+        # pairings are more common than others and this note flags the
+        # ones that need a wettability caveat. Uses .info-box for neutral
+        # notes and .warn-box for pairings that risk missing important
+        # physics if the user hasn't thought about them.
+        _pair = (process_type, selected_pc_model_name)
+        if _pair == ("drainage", "Brooks-Corey"):
+            _pc_note = (
+                '<div class="info-box">Standard drainage combination — '
+                'Brooks-Corey with a sharp entry-pressure threshold. '
+                'Industry default for water-wet sandstones and consolidated '
+                'reservoir rocks.</div>'
+            )
+        elif _pair == ("drainage", "van Genuchten"):
+            _pc_note = (
+                '<div class="info-box">Standard drainage combination — '
+                'van Genuchten with a smooth (thresholdless) Pc rise. '
+                'Preferred over Brooks-Corey for carbonates, tight rocks, '
+                'and wettability-transitional systems where the entry-'
+                'pressure step in BC doesn\'t match measured data.</div>'
+            )
+        elif _pair == ("drainage", "Skjaeveland"):
+            _pc_note = (
+                '<div class="warn-box">Unusual combination — Skjaeveland '
+                'is designed for imbibition where Pc can cross zero in '
+                'mixed-wet systems. Under drainage its two-term form can '
+                'still be tuned to a positive-only curve by setting '
+                '<code>c_o</code> close to zero, but published practice '
+                'uses Brooks-Corey or van Genuchten for drainage. Only '
+                'select this if you have a specific reason (e.g. '
+                'benchmarking against a Skjaeveland-parameterized dataset '
+                'that includes drainage cycles).</div>'
+            )
+        elif _pair == ("imbibition", "Brooks-Corey"):
+            _pc_note = (
+                '<div class="warn-box">Brooks-Corey under imbibition '
+                'produces a strictly positive Pc, valid only for <b>strongly '
+                'water-wet</b> imbibition where the wetting phase never '
+                'encounters oil-wet pore fractions. If the rock has any '
+                'wettability alteration (aged sandstones, most carbonates), '
+                'Pc crosses zero during imbibition and BC will miss that '
+                'physics — use Skjaeveland instead.</div>'
+            )
+        elif _pair == ("imbibition", "van Genuchten"):
+            _pc_note = (
+                '<div class="warn-box">van Genuchten under imbibition '
+                'produces a strictly positive Pc, valid only for <b>strongly '
+                'water-wet</b> imbibition. Smoother than Brooks-Corey near '
+                'the endpoint. If the rock is mixed-wet or oil-wet, Pc '
+                'crosses zero during imbibition and vG will miss that '
+                'physics — use Skjaeveland instead.</div>'
+            )
+        elif _pair == ("imbibition", "Skjaeveland"):
+            _pc_note = (
+                '<div class="info-box">Standard imbibition combination — '
+                'Skjaeveland\'s two-term form (positive water-wet '
+                'contribution plus negative oil-wet contribution) captures '
+                'wettability transitions in mixed-wet systems. Set '
+                '<code>c_o</code> close to zero for a strongly water-wet '
+                'imbibition; increase |<code>c_o</code>| to represent '
+                'progressive oil-wet character.</div>'
+            )
+        else:
+            _pc_note = ""
+        if _pc_note:
+            st.markdown(_pc_note, unsafe_allow_html=True)
+
+        n_cols = min(2, len(pc_param_names))
+        cols = st.columns(n_cols)
+        for i, name in enumerate(pc_param_names):
+            with cols[i % n_cols]:
+                disp = pc_model_cls.param_display[name]
+                lo, hi = pc_model_cls.parameter_bounds[name]
+                pc_param_values[name] = dim_row(
+                    disp["label"], pc_model_cls.defaults[name], f"pc_{name}",
+                    min_value=lo, max_value=hi,
+                    step=disp["step"], fmt=disp["fmt"],
+                    help=disp["help"],
+                )
+
+with rock:
+    # ── Rock & core geometry ────────────────────────────────────────────────────
+    st.markdown('<div class="section-label">ROCK & CORE GEOMETRY</div>',
+                unsafe_allow_html=True)
+    L_val, L_u     = input_row("Length L",         10.0,  LENGTH_TO_CM,
+                               "core_L", default_unit="cm")
+    D_val, D_u     = input_row("Diameter D",       3.8,   LENGTH_TO_CM,
+                               "core_D", default_unit="cm")
+    phi_val, phi_u = input_row("Porosity φ",       20.0,  POROSITY_TO_FRACTION,
+                               "core_phi", default_unit="%")
+    k_val, k_u     = input_row("Absolute perm. k", 100.0, PERMEABILITY_TO_MD,
+                               "core_k", default_unit="mD")
+    L_cm  = convert(L_val,   L_u,   LENGTH_TO_CM)
+    D_cm  = convert(D_val,   D_u,   LENGTH_TO_CM)
+    phi   = convert(phi_val, phi_u, POROSITY_TO_FRACTION)
+    k_mD  = convert(k_val,   k_u,   PERMEABILITY_TO_MD)
+    A_cm2 = math.pi * (D_cm ** 2) / 4.0
+
+    # ── Operating conditions ────────────────────────────────────────────────────
+    st.markdown('<div class="section-label">OPERATING CONDITIONS</div>',
+                unsafe_allow_html=True)
+    c1, c2, c3, c4 = st.columns([1.2, 1.5, 0.5, 0.5])
+    with c1:
+        st.markdown('<div class="row-label">Injection rate q</div>',
                     unsafe_allow_html=True)
-    with st.expander("Fluid state and viscosity at back-pressure",
-                     expanded=False):
-        st.dataframe(_fc_rows, hide_index=True)
-        st.caption(
-            f"Evaluated at {p_back_bar:.2f} bar and "
-            f"{_T_K - 273.15:.2f} °C with the reference equation "
-            f"(CoolProp). The pressure drop across the core is small "
-            f"next to the back-pressure, so this stands for the whole "
-            f"core. Phases marked '(library)' have no reference data. "
-            f"A warning appears when a library viscosity is more than "
-            f"10% off."
-        )
-    _diss = show_solubility(injected, displaced, p_back_bar, _T_K,
-                            process_type)
+    with c2:
+        q_val = st.number_input("Injection rate", value=1.0, key="q_val",
+                                label_visibility="collapsed", format="%g")
+    with c3:
+        q_vol_u = st.selectbox("vol", list(VOLUME_TO_ML.keys()), index=0,
+                               key="q_vol_u", label_visibility="collapsed")
+    with c4:
+        q_time_u = st.selectbox("time", list(TIME_TO_MIN.keys()), index=1,
+                                key="q_time_u", label_visibility="collapsed")
+    q_ml_min = convert_injection_rate(q_val, q_vol_u, q_time_u)
+    p_back_val, p_back_u   = input_row("Back pressure P_out", 1.0,
+                                       PRESSURE_TO_BAR, "op_pback",
+                                       default_unit="bar")
+    t_total_val, t_total_u = input_row("Total time", 60.0, TIME_TO_MIN,
+                                       "op_ttotal", default_unit="min")
+    p_back_bar  = convert(p_back_val,  p_back_u,  PRESSURE_TO_BAR)
+    t_total_min = convert(t_total_val, t_total_u, TIME_TO_MIN)
 
-# ── Numerical ───────────────────────────────────────────────────────────────
-st.markdown('<div class="section-label">▌ NUMERICAL</div>',
-            unsafe_allow_html=True)
-n_cells = st.number_input(
-    "Grid cells N", min_value=20, max_value=500, value=100, step=10,
-    key="n_cells",
-    help="Number of 1D finite-difference cells. More cells = sharper "
-         "front but slower runs. 100 is a sensible default; use 200+ "
-         "for publication-grade plots. For DE inverse fits on LET on "
-         "Streamlit Cloud, N = 40 is the tested workaround for the "
-         "~30 min execution wall.",
+    # Temperature: used only by the fluid check below. The solver is
+    # incompressible with constant properties, so it is not part of the
+    # inputs dict and changing it does not mark results as stale.
+    c1, c2, c3 = st.columns([1.2, 1.5, 1])
+    with c1:
+        st.markdown('<div class="row-label">Temperature</div>',
+                    unsafe_allow_html=True)
+    with c2:
+        T_val = st.number_input(
+            "Temperature", value=20.0, key="tp_T_val", format="%g",
+            label_visibility="collapsed",
+            help="Used only to check the phases' state and viscosity "
+                 "against the reference equation (CoolProp). The simulator "
+                 "uses the constant density and viscosity entered above.",
+        )
+    with c3:
+        T_unit = st.selectbox("Temperature unit", TEMPERATURE_UNITS,
+                              index=TEMPERATURE_UNITS.index("°C"),
+                              key="tp_T_unit", label_visibility="collapsed")
+
+    # ── Fluid state and viscosity check ─────────────────────────────────────────
+    # The solver uses each phase's viscosity only through kr / μ, so a wrong
+    # viscosity moves the fitted kr endpoint by the same factor. Check both
+    # phases against the reference equation at back-pressure and temperature.
+    try:
+        _T_K = convert_temperature(T_val, T_unit)
+    except ValueError:
+        _T_K = None
+    _diss = None
+    if _T_K is not None and _T_K > 0 and p_back_bar > 0:
+        _fc_rows, _fc_warnings = fluid_check(
+            [("injected", injected), ("displaced", displaced)],
+            p_back_bar * 1e5, _T_K)
+        for _w in _fc_warnings:
+            st.markdown(f'<div class="warn-box">{_w}</div>',
+                        unsafe_allow_html=True)
+        with st.expander("Fluid state and viscosity at back-pressure",
+                         expanded=False):
+            st.dataframe(_fc_rows, hide_index=True)
+            st.caption(
+                f"Evaluated at {p_back_bar:.2f} bar and "
+                f"{_T_K - 273.15:.2f} °C with the reference equation "
+                f"(CoolProp). The pressure drop across the core is small "
+                f"next to the back-pressure, so this stands for the whole "
+                f"core. Phases marked '(library)' have no reference data. "
+                f"A warning appears when a library viscosity is more than "
+                f"10% off."
+            )
+        _diss = show_solubility(injected, displaced, p_back_bar, _T_K,
+                                process_type)
+
+    # ── Numerical ───────────────────────────────────────────────────────────────
+    st.markdown('<div class="section-label">NUMERICAL</div>',
+                unsafe_allow_html=True)
+    n_cells = st.number_input(
+        "Grid cells N", min_value=20, max_value=500, value=100, step=10,
+        key="n_cells",
+        help="Number of 1D finite-difference cells. More cells = sharper "
+             "front but slower runs. 100 is a sensible default; use 200+ "
+             "for publication-grade plots. For DE inverse fits on LET on "
+             "Streamlit Cloud, N = 40 is the tested workaround for the "
+             "~30 min execution wall.",
 )
 
 # ── Stash inputs in session_state ───────────────────────────────────────────
@@ -643,87 +646,72 @@ if pc_enabled and not pc_param_values:
 
 ready_to_run = len(input_errors) == 0
 
-if input_errors:
-    st.markdown(
-        '<div class="error-box">'
-        + "<br>".join("⛔ " + e for e in input_errors)
-        + "</div>",
-        unsafe_allow_html=True,
-    )
-
-# ── Collapsed debug readout ─────────────────────────────────────────────────
-with st.expander("Collected inputs (debug)", expanded=False):
-    if pc_enabled:
-        pc_params_str = ", ".join(
-            f"{n}=<code>{pc_param_values[n]:.4g}</code>"
-            for n in pc_param_names
-        )
-        pc_line = (f'<b>Pc:</b> {selected_pc_model_name} '
-                   f'({len(pc_param_names)} params): {pc_params_str}')
-    else:
-        pc_line = '<b>Pc:</b> <code>off</code>'
-    kr_str = ", ".join(
-        f"{n}=<code>{kr_param_values[n]:.4g}</code>" for n in param_names
-    )
-    st.markdown(
-        f'<div class="debug-box">'
-        f'<b>Process:</b> <code>{process_type}</code><br>'
-        f'<b>Injected:</b> {injected["name"]} — '
-        f'μ=<code>{injected["viscosity_cP"]:.4f} cP</code><br>'
-        f'<b>Displaced:</b> {displaced["name"]} — '
-        f'μ=<code>{displaced["viscosity_cP"]:.4f} cP</code><br>'
-        f'<b>S:</b> S_r,inj=<code>{s_inj_r:.3f}</code>, '
-        f'S_r,disp=<code>{s_disp_r:.3f}</code>, '
-        f'mobile=<code>{mobile_range:.3f}</code><br>'
-        f'<b>kr model:</b> <code>{selected_model_name}</code> '
-        f'({len(param_names)} params)<br>'
-        f'<b>kr (initial):</b> {kr_str}<br>'
-        f'{pc_line}<br>'
-        f'<b>Core:</b> L=<code>{L_cm:.2f} cm</code>, '
-        f'D=<code>{D_cm:.2f} cm</code>, '
-        f'φ=<code>{phi:.3f}</code>, k=<code>{k_mD:.2f} mD</code><br>'
-        f'<b>Op:</b> q=<code>{q_ml_min:.4f} ml/min</code>, '
-        f't_total=<code>{t_total_min:.2f} min</code>, '
-        f'N=<code>{int(n_cells)}</code> · '
-        f'<b>hash:</b> <code>{cur_hash}</code>'
-        f'</div>',
-        unsafe_allow_html=True,
-    )
-
-# ════════════════════════════════════════════════════════════════════════════
-# TABS — Forward simulation  /  Inverse fitting
-# ════════════════════════════════════════════════════════════════════════════
-tab_fwd, tab_inv = st.tabs(["⚡  Forward simulation",
-                            "🔬  Inverse fitting"])
-
-# ── FORWARD TAB ─────────────────────────────────────────────────────────────
-with tab_fwd:
-    st.markdown('<div class="section-label">▌ kr / Pc PREVIEW</div>',
-                unsafe_allow_html=True)
-    if mobile_range <= 0:
-        st.markdown('<div class="warn-box">No mobile range — adjust '
-                    'residual saturations to view curves.</div>',
-                    unsafe_allow_html=True)
-    else:
-        kr_data = kr_curves(st.session_state["tp_inputs"])
-        fig_kr  = build_kr_chart(
-            kr_data, inj_name=injected["name"], disp_name=displaced["name"],
-        )
-        show_chart(render_chart_html(fig_kr),
-                   height=410)
+if injected['type']==displaced['type']=='gas':
+    input_errors.append("Choose two immiscible phases. Two gases are unsupported.")
+if p_back_bar<=0 or _T_K is None or _T_K<=0:
+    input_errors.append("Back pressure and absolute temperature must be positive.")
+if min(s_inj_r,s_disp_r)<0:
+    input_errors.append("Residual saturations cannot be negative.")
+ready_to_run=not input_errors
+st.session_state["_studio_fields"]=[key for key in st.session_state if
+    key.startswith(("inj_","disp_","core_","kr_","pc_","s_inj_","s_disp_","op_pback","op_ttotal","q_","tp_T_","tp_sol_","tp_diss_"))
+    or key in ("process_type","n_cells")]
+st.session_state["_studio_fields"]=[key for key in st.session_state["_studio_fields"] if not key.endswith("_save") and key!="pc_model_invalid"]
+st.session_state["_studio_memory"]={key:st.session_state[key] for key in st.session_state["_studio_fields"]
+    if isinstance(st.session_state[key],(int,float,str,bool))}
+with record:
+    st.download_button("Export setup · JSON",json.dumps(st.session_state["tp_inputs"],indent=2,default=str),f"setup_{cur_hash}.json","application/json")
+    st.caption("Setup snapshot in solver units. Save the original lab files separately.")
+    # ── Collapsed debug readout ─────────────────────────────────────────────────
+    with st.expander("Input details and fingerprint", expanded=False):
         if pc_enabled:
-            pc_data = pc_curve(st.session_state["tp_inputs"])
-            fig_pc  = build_pc_chart(pc_data, s_inj_r, s_disp_r)
-            show_chart(render_chart_html(fig_pc),
-                       height=410)
+            pc_params_str = ", ".join(
+                f"{n}=<code>{pc_param_values[n]:.4g}</code>"
+                for n in pc_param_names
+            )
+            pc_line = (f'<b>Pc:</b> {selected_pc_model_name} '
+                       f'({len(pc_param_names)} params): {pc_params_str}')
+        else:
+            pc_line = '<b>Pc:</b> <code>off</code>'
+        kr_str = ", ".join(
+            f"{n}=<code>{kr_param_values[n]:.4g}</code>" for n in param_names
+        )
+        st.markdown(
+            f'<div class="debug-box">'
+            f'<b>Process:</b> <code>{process_type}</code><br>'
+            f'<b>Injected:</b> {injected["name"]} — '
+            f'μ=<code>{injected["viscosity_cP"]:.4f} cP</code><br>'
+            f'<b>Displaced:</b> {displaced["name"]} — '
+            f'μ=<code>{displaced["viscosity_cP"]:.4f} cP</code><br>'
+            f'<b>S:</b> S_r,inj=<code>{s_inj_r:.3f}</code>, '
+            f'S_r,disp=<code>{s_disp_r:.3f}</code>, '
+            f'mobile=<code>{mobile_range:.3f}</code><br>'
+            f'<b>kr model:</b> <code>{selected_model_name}</code> '
+            f'({len(param_names)} params)<br>'
+            f'<b>kr (initial):</b> {kr_str}<br>'
+            f'{pc_line}<br>'
+            f'<b>Core:</b> L=<code>{L_cm:.2f} cm</code>, '
+            f'D=<code>{D_cm:.2f} cm</code>, '
+            f'φ=<code>{phi:.3f}</code>, k=<code>{k_mD:.2f} mD</code><br>'
+            f'<b>Op:</b> q=<code>{q_ml_min:.4f} ml/min</code>, '
+            f't_total=<code>{t_total_min:.2f} min</code>, '
+            f'N=<code>{int(n_cells)}</code> · '
+            f'<b>hash:</b> <code>{cur_hash}</code>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
 
-    st.markdown('<div class="section-label">▌ RUN FORWARD</div>',
-                unsafe_allow_html=True)
-
-    run_clicked = st.button(
-        "▶  Run Forward Simulation", type="primary",
-        key="run_forward", disabled=not ready_to_run,
-    )
+with action:
+    run_clicked=st.button("Run simulation",icon=":material/play_arrow:",type="primary",key="run_forward",
+                           disabled=not ready_to_run,use_container_width=True)
+with workspace:
+    if input_errors:
+        st.markdown(
+            '<div class="error-box">'
+            + "<br>".join("" + e for e in input_errors)
+            + "</div>",
+            unsafe_allow_html=True,
+        )
     if run_clicked:
         with st.spinner("Running 1D IMPES forward simulation…"):
             try:
@@ -741,12 +729,29 @@ with tab_fwd:
                  f"{st.session_state['tp_results_error']}")
 
     results = st.session_state.get("tp_results")
+    outdated=results is not None and st.session_state.get("tp_results_hash")!=cur_hash
+    if outdated:
+        st.warning("Inputs changed. Run again to update the pressure and saturation results.")
+    if ready_to_run:
+        viewer(st.session_state["tp_inputs"],None if outdated else results)
+        if results is not None and not outdated:
+            st.caption(f"Run {cur_hash}  ·  {results['n_steps']:,} steps  ·  Export data in Run record.")
+        if injected["type"]=="gas" or displaced["type"]=="gas":
+            st.caption("Gas case · The two-phase model uses constant fluid properties. Check ΔP relative to absolute back pressure before interpreting a gas flood.")
+        if pc_enabled:
+            st.caption("Capillarity changes transport. The pressure curve shows the viscous mobility integral.")
+    if not ready_to_run:
+        st.session_state.pop("tp_inputs",None)
+        st.stop()
+    if outdated:
+        results=None
+with record:
     if results is not None:
         is_stale = st.session_state.get("tp_results_hash") != cur_hash
         if is_stale:
             st.markdown(
-                '<div class="warn-box">⚠ Results below were computed '
-                'with different inputs. Click <b>Run Forward Simulation</b> '
+                '<div class="warn-box">Results below were computed '
+                'with different inputs. Click <b>Run simulation</b> '
                 'to refresh.</div>',
                 unsafe_allow_html=True,
             )
@@ -788,7 +793,7 @@ with tab_fwd:
             "dP_mbar":  results["dP_mbar"],
         })
         st.download_button(
-            "⬇  Download ΔP(t) history (.csv)",
+            "Download ΔP(t) history (.csv)",
             data=export_df.to_csv(index=False).encode("utf-8"),
             file_name=f"forward_dP_history_{cur_hash}.csv",
             mime="text/csv",
@@ -797,6 +802,38 @@ with tab_fwd:
                  "Inverse tab to demonstrate the back-fitting workflow.",
             disabled=is_stale,
         )
+    else:
+        st.caption("Run the current setup to export its pressure history.")
+    st.caption("Clearing results removes forward and inverse results for this experiment.")
+    with st.expander("Manage cached results"):
+        if st.button("Clear cached results", key="clear_results"):
+            for key in ("tp_results", "tp_results_hash", "tp_results_error",
+                        "tp_fit", "tp_fit_hash", "tp_fit_error",
+                        "tp_measured_t", "tp_measured_dp"):
+                st.session_state.pop(key, None)
+            st.rerun()
+with tab_fwd:
+    st.caption("Use the plot toolbar to zoom, reset axes or save a figure.")
+    st.markdown('<div class="section-label">kr / Pc PREVIEW</div>',
+                unsafe_allow_html=True)
+    if mobile_range <= 0:
+        st.markdown('<div class="warn-box">No mobile range — adjust '
+                    'residual saturations to view curves.</div>',
+                    unsafe_allow_html=True)
+    else:
+        kr_data = kr_curves(st.session_state["tp_inputs"])
+        fig_kr  = build_kr_chart(
+            kr_data, inj_name=injected["name"], disp_name=displaced["name"],
+        )
+        show_chart(render_chart_html(fig_kr),
+                   height=410)
+        if pc_enabled:
+            pc_data = pc_curve(st.session_state["tp_inputs"])
+            fig_pc  = build_pc_chart(pc_data, s_inj_r, s_disp_r)
+            show_chart(render_chart_html(fig_pc),
+                       height=410)
+
+    if results is not None:
         show_chart(
             render_chart_html(build_dp_time_chart(results), autoplay=True),
             height=450,
@@ -807,12 +844,11 @@ with tab_fwd:
             height=480,
         )
     elif ready_to_run:
-        st.caption("Click 'Run Forward Simulation' to generate ΔP "
+        st.caption("Click 'Run simulation' to generate ΔP "
                    "history and saturation profile.")
-
 # ── INVERSE TAB ─────────────────────────────────────────────────────────────
 with tab_inv:
-    st.markdown('<div class="section-label">▌ UPLOAD ΔP(t) DATA</div>',
+    st.markdown('<div class="section-label">UPLOAD ΔP(t) DATA</div>',
                 unsafe_allow_html=True)
     st.caption("Expected CSV: at least two columns (time and pressure "
                "drop). Column names and units are configurable below.")
@@ -861,6 +897,9 @@ with tab_inv:
             measured_dp = raw_dp[mask] * DP_TO_MBAR[dp_unit]
             order = np.argsort(measured_t)
             measured_t, measured_dp = measured_t[order], measured_dp[order]
+            validate_record(measured_t,measured_dp,st.session_state["tp_inputs"],t_col==dp_col)
+            if not mask.all():
+                st.warning(f"Excluded {int((~mask).sum())} non-numeric or missing readings.")
         except Exception as e:
             st.error(f"Failed to parse selected columns: {e}")
             measured_t, measured_dp = None, None
@@ -881,10 +920,10 @@ with tab_inv:
             for _w in check_uploaded_series(
                     measured_t, measured_dp, st.session_state["tp_inputs"],
                     t_unit, dp_unit):
-                st.markdown(f'<div class="warn-box">⚠ {_w}</div>',
+                st.markdown(f'<div class="warn-box">{_w}</div>',
                             unsafe_allow_html=True)
 
-    st.markdown('<div class="section-label">▌ FIT OPTIONS</div>',
+    st.markdown('<div class="section-label">FIT OPTIONS</div>',
                 unsafe_allow_html=True)
 
     col_opt_label, col_opt_sel = st.columns([1.2, 2.8])
@@ -903,7 +942,7 @@ with tab_inv:
                 "harder.\n"
                 "• Nelder-Mead — local simplex with 8 automatic multi-starts "
                 "and log-space transforms; fast when initial guess is decent.\n"
-                "• Levenberg-Marquardt — local gradient-based least-squares; "
+                "• Trust-region reflective — local gradient-based least-squares; "
                 "fastest when the initial guess is already close."
             ),
         )
@@ -953,7 +992,7 @@ with tab_inv:
             with cols[i % n_cols]:
                 individual_mask.append(
                     st.checkbox(
-                        f"Fit {name}", key=f"cb_fit_{name}",
+                        f"Fit {parameter_label(name)}", key=f"cb_fit_{name}",
                         on_change=_turn_off_fit_all,
                     )
                 )
@@ -971,7 +1010,7 @@ with tab_inv:
 
     if pc_enabled:
         st.markdown(
-            '<div class="warn-box">⚠ Capillary pressure is ON. Each '
+            '<div class="warn-box">Capillary pressure is ON. Each '
             'forward call is much slower, so optimization can take '
             'tens of minutes. Disable Pc for initial fits, then '
             're-enable for refinement.</div>',
@@ -988,13 +1027,13 @@ with tab_inv:
         reasons = []
         if not ready_to_run:
             reasons.append("fix the input errors above")
-        if measured_t is None or len(measured_t or []) <= 1:
+        if measured_t is None or len(measured_t) <= 1:
             reasons.append("upload a CSV with ≥ 2 valid rows")
         if not any(fit_mask):
             reasons.append("select at least one parameter to fit")
         st.caption("To run the fit: " + ", ".join(reasons) + ".")
 
-    run_fit = st.button("▶  Run Inverse Fit", type="primary",
+    run_fit = st.button("Run inverse fit", type="primary",
                         disabled=not can_fit, key="run_inverse")
 
     if run_fit:
@@ -1014,7 +1053,7 @@ with tab_inv:
             expected_calls = _generations * 12 * max(n_free, 1) + 100
         elif optimizer_name == "Nelder-Mead":
             expected_calls = 8 * max(20, int(max_iter) // 8)
-        elif optimizer_name == "Levenberg-Marquardt":
+        elif optimizer_name == "Trust-region reflective":
             expected_calls = int(max_iter)
         else:
             expected_calls = int(max_iter) * 2
@@ -1070,11 +1109,16 @@ with tab_inv:
         st.error(f"Fit failed: {st.session_state['tp_fit_error']}")
 
     fit = st.session_state.get("tp_fit")
+    if fit is not None and (st.session_state.get("tp_fit_hash")!=cur_hash or
+            (uploaded is not None and (not np.array_equal(measured_t,st.session_state.get("tp_measured_t")) or
+                                    not np.array_equal(measured_dp,st.session_state.get("tp_measured_dp"))))):
+        st.warning("Setup or data changed. Refit to inspect and export a consistent result.")
+        fit=None
     if fit is not None:
         is_stale = st.session_state.get("tp_fit_hash") != cur_hash
         if is_stale:
             st.markdown(
-                '<div class="warn-box">⚠ Fit below was computed with '
+                '<div class="warn-box">Fit below was computed with '
                 'different inputs. Re-upload data and click <b>Run '
                 'Inverse Fit</b> to refresh.</div>',
                 unsafe_allow_html=True,
@@ -1109,6 +1153,14 @@ with tab_inv:
             height=460,
         )
 
+        from utils.twophase_solver import dp_at
+        import plotly.graph_objects as go
+        residual=md-dp_at(fit["results"],mt)
+        st.caption(f"Pressure RMSE {np.sqrt(np.mean(residual**2)):.4g} mbar · A close fit alone cannot establish unique permeability curves.")
+        diagnostic=go.Figure(go.Scatter(x=mt,y=residual,mode="markers",marker_color="#006fbe"))
+        diagnostic.add_hline(y=0,line_color="#53697c",line_dash="dash")
+        diagnostic.update_layout(title="Residuals · measured minus simulated",xaxis_title="Time [min]",yaxis_title="ΔP residual [mbar]",height=300)
+        show_chart(diagnostic,height=330)
         # Rebuild fitted-kr curves by injecting fitted params into the
         # current tp_inputs (preserving the model choice).
         fitted_inputs = copy.deepcopy(st.session_state["tp_inputs"])
@@ -1129,23 +1181,13 @@ with tab_inv:
         })
         csv_bytes = out_df.to_csv(index=False).encode("utf-8")
         st.download_button(
-            "⬇  Download fitted kr curves (.csv)",
+            "Download fitted kr curves (.csv)",
             data=csv_bytes,
             file_name=f"fitted_kr_curves_{fit['model_name']}.csv",
             mime="text/csv",
             key="inv_download",
         )
     elif can_fit:
-        st.caption("Click 'Run Inverse Fit' to fit model parameters "
+        st.caption("Click 'Run inverse fit' to fit model parameters "
                    "against the uploaded data.")
 
-# ── Clear cached results (full-page utility) ────────────────────────────────
-st.markdown("---")
-clear_col_l, clear_col_r = st.columns([3, 1])
-with clear_col_r:
-    if st.button("🗑  Clear cached results", key="clear_results"):
-        for key in ("tp_results", "tp_results_hash", "tp_results_error",
-                    "tp_fit", "tp_fit_hash", "tp_fit_error",
-                    "tp_measured_t", "tp_measured_dp"):
-            st.session_state.pop(key, None)
-        st.rerun()

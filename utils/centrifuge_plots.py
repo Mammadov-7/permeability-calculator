@@ -16,7 +16,7 @@ import plotly.graph_objects as go
 
 from utils.plotting import COLOR_AXIS, COLOR_INJ, COLOR_REF, _apply_layout
 
-STEP_COLORS = ["#2DD4BF", "#0EA5E9", "#6366F1", "#A855F7", "#EC4899",
+STEP_COLORS = ["#00786f", "#1662b0", "#6366F1", "#A855F7", "#EC4899",
                "#F97316", "#EAB308", "#22C55E", "#14B8A6", "#64748B"]
 
 
@@ -63,7 +63,7 @@ def build_production_chart(res, measured=None, start_res=None,
             x=0.5 * (t0 + s["t_end_h"]), y=1.0, yref="paper",
             yanchor="bottom", showarrow=False,
             text=f"{s['rpm']:g} rpm",
-            font=dict(color=COLOR_AXIS, family="Courier New", size=11))
+            font=dict(color=COLOR_AXIS, family="Segoe UI", size=11))
         t0 = s["t_end_h"]
     y_hi = max(float(np.max(res["prod_ml"])),
                max(s["prod_eq_ml"] for s in res["steps"])) * 1.08 or 1.0
@@ -107,7 +107,7 @@ def build_profile_chart(res, eq_profiles):
     for x, lab in ((res["r1_cm"], "inner face"), (res["r2_cm"], "outer face")):
         fig.add_annotation(x=x, y=1.0, yref="paper", yanchor="bottom",
                            showarrow=False, text=lab,
-                           font=dict(color=COLOR_AXIS, family="Courier New",
+                           font=dict(color=COLOR_AXIS, family="Segoe UI",
                                      size=11))
     return fig
 
@@ -120,7 +120,7 @@ def build_pc_interpretation_chart(pc1, sw_avg, inlet, fit_curve=None,
     each closed-form method (dict name -> array), the fitted model curve
     and, for simulated data, the true curve.
     """
-    sym = {"Hassler-Brunner": ("#FB923C", "diamond"),
+    sym = {"Hassler-Brunner": ("#bc601b", "diamond"),
            "Forbes": ("#6366F1", "square")}
     traces = []
     if true_curve is not None:

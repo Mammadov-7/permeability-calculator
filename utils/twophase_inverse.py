@@ -13,7 +13,7 @@ Provides three optimization strategies, dispatched by `optimizer_name`:
                                initial guesses. Slower than N-M but does
                                not require multi-start because it already
                                explores globally.
-    "levenberg-marquardt"    : local gradient-based least-squares. Fastest
+    "trust-region reflective"    : local gradient-based least-squares. Fastest
                                when the initial guess is close to the true
                                parameters. Uses scipy's trust-region
                                reflective algorithm to respect bounds.
@@ -42,7 +42,7 @@ from utils.kr_models import get_model_class
 OPTIMIZER_CHOICES = [
     "Differential Evolution",
     "Nelder-Mead",
-    "Levenberg-Marquardt",
+    "Trust-region reflective",
 ]
 
 
@@ -269,12 +269,12 @@ def _fit_differential_evolution(tp_inputs, model_cls, measured_t, measured_dp,
     return best, call_counter["i"]
 
 
-# ── Optimizer 3: Levenberg-Marquardt via least_squares ─────────────────────
+# ── Optimizer 3: Trust-region reflective via least_squares ─────────────────────
 def _fit_levenberg_marquardt(tp_inputs, model_cls, measured_t, measured_dp,
                              free_indices, fixed_values, x0_phys,
                              max_iter, on_iter):
     """
-    Bounded LM via trust-region reflective (`method="trf"`). Runs once from
+    Bounded least squares via trust-region reflective (`method="trf"`). Runs once from
     the user's initial guess. Uses finite differences for the Jacobian,
     which costs (N_free + 1) forward calls per iteration — so LET's 8-param
     Jacobian is 9 calls per iteration vs Corey's 5.
@@ -318,7 +318,7 @@ def _fit_levenberg_marquardt(tp_inputs, model_cls, measured_t, measured_dp,
     best = {
         "sse":     float(2.0 * opt.cost),   # least_squares returns 0.5·SSE
         "x_phys":  list(opt.x),
-        "message": f"Levenberg-Marquardt (TRF): {opt.message}",
+        "message": f"Trust-region reflective (TRF): {opt.message}",
         "success": bool(opt.success),
     }
     return best, call_counter["i"]
@@ -360,7 +360,7 @@ def fit_kr(tp_inputs,
         parameters. Use for progress display.
     optimizer_name : {"Differential Evolution",
                       "Nelder-Mead",
-                      "Levenberg-Marquardt"}
+                      "Trust-region reflective"}
         Which algorithm to run.
 
     Returns
@@ -377,6 +377,8 @@ def fit_kr(tp_inputs,
         fit_mask       : the fit_mask that was used
         param_names    : the model's parameter names (in order)
     """
+    if optimizer_name=="Levenberg-Marquardt":  # legacy public API
+        optimizer_name="Trust-region reflective"
     measured_t  = np.asarray(measured_t_min,  dtype=float)
     measured_dp = np.asarray(measured_dp_mbar, dtype=float)
 
@@ -432,7 +434,7 @@ def fit_kr(tp_inputs,
             tp_inputs, model_cls, measured_t, measured_dp,
             free_indices, fixed_values, max_iter, on_iter,
         )
-    elif optimizer_name == "Levenberg-Marquardt":
+    elif optimizer_name == "Trust-region reflective":
         best, n_calls = _fit_levenberg_marquardt(
             tp_inputs, model_cls, measured_t, measured_dp,
             free_indices, fixed_values, x0_phys, max_iter, on_iter,

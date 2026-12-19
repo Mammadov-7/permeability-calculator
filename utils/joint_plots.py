@@ -12,7 +12,7 @@ import plotly.graph_objects as go
 from utils.plotting import COLOR_AXIS, COLOR_INJ, _apply_layout
 
 MODE_COLORS = {"Core flood only": "#F97316", "Centrifuge only": "#6366F1",
-               "Joint": "#2DD4BF"}
+               "Joint": "#00786f"}
 
 
 def build_uncertainty_chart(fits, keys, labels, bounds=None):

@@ -122,7 +122,7 @@ def build_histogram(values, title, x_title, unit="",
             x=xv, line=dict(color=COLOR_AXIS, width=1.6, dash=dash),
             annotation_text=f"{label} {xv:.3g}",
             annotation_font=dict(color=COLOR_AXIS,
-                                 family="Courier New", size=11),
+                                 family="Segoe UI", size=11),
             annotation_position="top",
         )
     if reference is not None and np.isfinite(reference):
@@ -131,7 +131,7 @@ def build_histogram(values, title, x_title, unit="",
             line=dict(color=COLOR_REF, width=2.4, dash="dash"),
             annotation_text=f"{reference_label} {float(reference):.3g}",
             annotation_font=dict(color=COLOR_REF,
-                                 family="Courier New", size=11),
+                                 family="Segoe UI", size=11),
             annotation_position="bottom",
         )
 

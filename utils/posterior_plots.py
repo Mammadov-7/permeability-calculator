@@ -21,7 +21,7 @@ from utils.plotting import (
 )
 
 GRID_COLOR = "#D1D5DB"
-FONT_FAMILY = "Courier New"
+FONT_FAMILY = "Segoe UI"
 
 
 def _style_axes(fig):

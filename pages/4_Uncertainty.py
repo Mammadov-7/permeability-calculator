@@ -39,16 +39,10 @@ from utils.uncertainty_plots import (
 )
 from utils.posterior import diagnose, posterior_draws
 
-st.set_page_config(
-    page_title="CoreFlood Lab — Forward Uncertainty",
-    page_icon="🛢️",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
 from utils.maintenance import maintenance_gate
 maintenance_gate()
 
-inject_shared_css()
+from utils.studio import parameter_label, validate_record
 render_header("CoreFlood Lab — Forward Uncertainty")
 
 
@@ -129,7 +123,7 @@ st.markdown(
 )
 
 # -- Which parameters are uncertain -----------------------------------------
-st.markdown('<div class="section-label">▌ UNCERTAIN PARAMETERS</div>',
+st.markdown('<div class="section-label">UNCERTAIN PARAMETERS</div>',
             unsafe_allow_html=True)
 st.caption("Unchecked parameters are held at their base value in every "
            "sample.")
@@ -141,13 +135,13 @@ cols = st.columns(min(4, len(param_names)))
 vary_mask = []
 for i, name in enumerate(param_names):
     with cols[i % len(cols)]:
-        vary_mask.append(st.checkbox(f"Vary {name}",
+        vary_mask.append(st.checkbox(f"Vary {parameter_label(name)}",
                                      key=f"unc_vary_{name}"))
 
 free_names = [n for n, m in zip(param_names, vary_mask) if m]
 
 # -- Priors -----------------------------------------------------------------
-st.markdown('<div class="section-label">▌ PRIORS</div>',
+st.markdown('<div class="section-label">PRIORS</div>',
             unsafe_allow_html=True)
 
 cmp_runs = st.session_state.get("cmp_runs")
@@ -260,7 +254,7 @@ for name in free_names:
     lo_b, hi_b = model_cls.parameter_bounds[name]
     c0, c1, c2, c3 = st.columns([1.2, 1.0, 1.2, 1.2])
     with c0:
-        st.markdown(f'<div class="row-label">{name} '
+        st.markdown(f'<div class="row-label">{parameter_label(name)} '
                     f'<span style="color:#6B7785">'
                     f'(base {base_params[name]:.4g})</span></div>',
                     unsafe_allow_html=True)
@@ -270,24 +264,24 @@ for name in free_names:
                             label_visibility="collapsed")
     if kind == "uniform":
         with c2:
-            lo = st.number_input("lo", key=f"unc_lo_{name}",
+            lo = st.number_input("Lower limit", key=f"unc_lo_{name}",
                                  format="%g",
-                                 label_visibility="collapsed")
+                                 label_visibility="visible")
         with c3:
-            hi = st.number_input("hi", key=f"unc_hi_{name}",
+            hi = st.number_input("Upper limit", key=f"unc_hi_{name}",
                                  format="%g",
-                                 label_visibility="collapsed")
+                                 label_visibility="visible")
         priors[name] = {"kind": "uniform",
                         "lo": min(lo, hi), "hi": max(lo, hi)}
     else:
         with c2:
-            mean = st.number_input("mean", key=f"unc_mean_{name}",
+            mean = st.number_input("Mean", key=f"unc_mean_{name}",
                                    format="%g",
-                                   label_visibility="collapsed")
+                                   label_visibility="visible")
         with c3:
-            sd = st.number_input("sd", key=f"unc_sd_{name}",
+            sd = st.number_input("Std. deviation", key=f"unc_sd_{name}",
                                  min_value=0.0, format="%g",
-                                 label_visibility="collapsed")
+                                 label_visibility="visible")
         priors[name] = {"kind": "gaussian",
                         "mean": mean, "sd": max(sd, 1e-9)}
 
@@ -300,7 +294,7 @@ for name in free_names:
                    f"[{lo_b:g}, {hi_b:g}] — samples are clipped.")
 
 # -- Settings ---------------------------------------------------------------
-st.markdown('<div class="section-label">▌ SETTINGS</div>',
+st.markdown('<div class="section-label">SETTINGS</div>',
             unsafe_allow_html=True)
 
 s1, s2, s3 = st.columns(3)
@@ -353,10 +347,10 @@ if post_res:
 
 ready = len(free_names) > 0 or use_posterior
 if not ready:
-    st.markdown('<div class="error-box">⛔ Select at least one parameter '
+    st.markdown('<div class="error-box">Select at least one parameter '
                 'to vary.</div>', unsafe_allow_html=True)
 
-run_clicked = st.button("▶  Run Monte Carlo", type="primary",
+run_clicked = st.button("Run Monte Carlo", type="primary",
                         disabled=not ready, key="unc_run")
 
 # -- Execute ----------------------------------------------------------------
@@ -446,7 +440,7 @@ if mc:
     inp = st.session_state["unc_inp"]
     n_ok = len(mc["params"])
 
-    st.markdown('<div class="section-label">▌ RESULT</div>',
+    st.markdown('<div class="section-label">RESULT</div>',
                 unsafe_allow_html=True)
 
     rf_ceiling = max_recovery_factor(inp["S_inj_r"],
@@ -467,7 +461,7 @@ if mc:
         unsafe_allow_html=True,
     )
 
-    st.markdown('<div class="section-label">▌ SUMMARY</div>',
+    st.markdown('<div class="section-label">SUMMARY</div>',
                 unsafe_allow_html=True)
     summary = summary_table(mc)
     st.dataframe(summary, hide_index=True)
@@ -479,16 +473,11 @@ if mc:
         height=460)
 
     # Saturation profile envelope at a chosen time
-    st.markdown('<div class="section-label">▌ SATURATION PROFILE</div>',
+    st.markdown('<div class="section-label">SATURATION PROFILE</div>',
                 unsafe_allow_html=True)
     t_grid = mc["t_grid"]
-    idx = st.slider(
-        "Time [min]", 0, len(t_grid) - 1, len(t_grid) - 1,
-        key="unc_tidx",
-        format="%d",
-        help="Index into the snapshot times; the chart title shows the "
-             "actual time in minutes.",
-    )
+    idx = st.select_slider("Time [min]",options=list(range(len(t_grid))),value=len(t_grid)-1,
+        key="unc_tidx",format_func=lambda i:f"{t_grid[i]:.4g} min")
     pmed, plo, phi = percentile_band(mc["profiles"][:, idx, :])
     show_chart(
         render_chart_html(build_profile_envelope(
@@ -496,7 +485,7 @@ if mc:
         height=450)
 
     # Histograms
-    st.markdown('<div class="section-label">▌ DISTRIBUTIONS</div>',
+    st.markdown('<div class="section-label">DISTRIBUTIONS</div>',
                 unsafe_allow_html=True)
     h1, h2 = st.columns(2)
     with h1:
@@ -512,7 +501,7 @@ if mc:
             render_chart_html(build_histogram(
                 mc["rf_final"] * 100.0, "Recovery factor",
                 "Recovery [% OOIP]", unit="% OOIP",
-                color="#FB923C",
+                color="#BF6019",
                 reference=(base_mc or {}).get("rf"),
                 reference_label="base case")),
             height=400)
@@ -524,7 +513,7 @@ if mc:
                "cannot be produced.")
 
     # Export
-    st.markdown('<div class="section-label">▌ SAMPLES</div>',
+    st.markdown('<div class="section-label">SAMPLES</div>',
                 unsafe_allow_html=True)
     samples_df = samples_table(mc)
     st.dataframe(samples_df.head(50), hide_index=True)
@@ -532,7 +521,7 @@ if mc:
         st.caption(f"Showing the first 50 of {len(samples_df)} samples; "
                    f"the download has all of them.")
     st.download_button(
-        "⬇  Download samples (.csv)",
+        "Download samples (.csv)",
         data=samples_df.to_csv(index=False).encode("utf-8"),
         file_name="uncertainty_samples.csv",
         mime="text/csv", key="unc_download",

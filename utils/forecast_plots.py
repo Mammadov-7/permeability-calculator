@@ -77,7 +77,7 @@ def build_prediction_chart(pred):
                       annotation_text="history | forecast",
                       annotation_position="top",
                       annotation_font=dict(color=COLOR_AXIS,
-                                           family="Courier New", size=11))
+                                           family="Segoe UI", size=11))
     y_max = float(np.nanmax([np.nanmax(phi), np.nanmax(y_obs)])) * 1.08
     _apply_layout(fig, "<b>Time [min]</b>", "<b>ΔP [mbar]</b>",
                   (0.0, float(max(t[-1], t_obs.max()))), (0.0, y_max),
@@ -105,7 +105,7 @@ def build_kr_band_chart(kb, inj_name="injected", disp_name="displaced"):
         fig.add_vline(x=x, line=dict(color=COLOR_AXIS, width=1, dash="dot"),
                       annotation_text=label, annotation_position="top",
                       annotation_font=dict(color=COLOR_AXIS,
-                                           family="Courier New", size=11))
+                                           family="Segoe UI", size=11))
     y_max = float(max(np.nanmax(hi_), np.nanmax(hd), 1e-3)) * 1.05
     _apply_layout(fig, "<b>S_inj  [-]</b>", "<b>kr  [-]</b>",
                   (0.0, 1.0), (0.0, y_max),
@@ -145,7 +145,7 @@ def build_split_chart(t, dp, t_split):
                   annotation_text="history | forecast",
                   annotation_position="top",
                   annotation_font=dict(color=COLOR_AXIS,
-                                       family="Courier New", size=11))
+                                       family="Segoe UI", size=11))
     _apply_layout(fig, "<b>Time [min]</b>", "<b>ΔP [mbar]</b>",
                   (0.0, float(t.max())), (0.0, float(np.nanmax(dp)) * 1.08),
                   "Measured data: history and forecast periods",

@@ -1,0 +1,108 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CoreFlood Lab • Experiment viewer</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#172f46;font:14px "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums;--line:#d7e1e9;--green:#00786f;--blue:#2265c1;--amber:#bd6219;background:#f2f5f8}
+main{display:grid;grid-template-columns:minmax(0,1fr) clamp(248px,28%,336px);gap:14px}
+section,aside,.stats{background:white;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.stats{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,1fr);padding:15px 0}
+.stats>div{padding:0 clamp(12px,2vw,28px);border-right:1px solid #e1e8ed}.stats>div:last-child{border:0}
+small{display:block;color:#546a7f;font-size:12px;font-weight:500;line-height:18px}
+strong{font-size:23px;letter-spacing:-.6px;font-weight:600;line-height:1.35}strong span{font-size:13px;font-weight:500;letter-spacing:0;color:#536a7c}
+header,.pair,.row,.tools{display:flex;align-items:center;justify-content:space-between;gap:8px}
+header{padding:14px 18px;min-height:60px;border-bottom:1px solid #e6ebf0;flex-wrap:wrap}
+h2{font-size:15px;margin:0;font-weight:620;letter-spacing:-.2px}button{font:500 12px "Segoe UI",sans-serif;border:none;background:transparent;cursor:pointer;color:#4b6176;border-radius:4px;padding:6px 11px;transition:background .16s,color .16s,box-shadow .16s}
+button:hover{color:#006c64;background:#deeeed}button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #18365126;color:#006c64;font-weight:600}
+nav{display:flex;gap:2px;background:#edf2f6;padding:3px;border-radius:6px}
+.tag{color:#006c64;background:#e1f4ef;padding:4px 8px;border-radius:4px;font-size:11.5px;font-weight:600}
+#legend{font-size:12px;color:#42586c;display:flex;gap:18px;flex-wrap:wrap;padding:16px 21px 0}
+#legend i{display:inline-block;width:17px;border-top:3px solid;margin:0 6px 3px 0}
+#plot{width:100%;height:280px;display:block;touch-action:pan-y}svg text{font:12px "Segoe UI",sans-serif;fill:#53697c}
+#read{min-height:39px;margin:0 18px 10px;padding:10px 12px;border-radius:5px;background:#f2f6f9;font-size:12px;color:#304e63}
+#plot path.curve{animation:rise .23s ease-out}
+@keyframes rise{from{opacity:.1;transform:translateY(4px)}}
+#core{margin:14px 16px 10px;background:#f1f6fa;border-radius:6px;position:relative;padding:11px 6px 8px}
+#core svg{width:100%;height:84px;display:block}#core small{text-align:center;font-size:11px}
+.rows{padding:0 18px 10px}.row{font-size:12.5px;color:#556b7e;min-height:33px;padding:6px 0;border-bottom:1px solid #edf1f4}.row:last-child{border:0}
+b{font-weight:600;color:#1c374d;text-align:right}.pair{padding:0 18px 10px;font-size:12px}.pair span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tools{padding:12px 18px;border-top:1px solid #e5ecf1;color:#456077;font-size:12px;min-height:56px}
+#play{background:#e1f3ef;color:#00655f;font-weight:600;min-width:66px}input{min-width:50px;flex:1;accent-color:#00786f;cursor:pointer}
+#time{min-width:72px;text-align:right}#help{color:#526a80;font-size:12px;padding:12px 2px}
+@media(min-width:1200px){#plot{height:320px}}
+@media(max-width:730px){main{grid-template-columns:1fr;gap:9px}.stats{grid-template-columns:1fr 1fr;row-gap:12px}strong{font-size:19px}#plot{height:240px}header{padding:10px 12px}.rows{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}.row{font-size:12px}.tools{flex-wrap:wrap}#legend{gap:9px}#core{margin-top:8px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<main><div class="stats" id="stats"></div>
+<section><header><h2 id="ttl"></h2><nav id="modes" aria-label="Select curve"></nav></header>
+<div id="legend"></div><svg id="plot" role="img"></svg><div id="read"></div>
+<div class="tools" id="tools"><button id="play">Play</button><input id="scrub" aria-label="Simulation time" type="range" min="0"><span id="time"></span></div></section>
+<aside><header><h2>Core plug</h2><span class="tag" id="process"></span></header>
+<div id="core"><svg viewBox="0 0 240 88" aria-label="Flow direction and core dimensions" role="img">
+<defs><linearGradient id="shade" x2="0" y2="1"><stop stop-color="#132f4a" stop-opacity=".2"/><stop offset=".25" stop-color="#fff" stop-opacity=".3"/><stop offset=".88" stop-color="#102c43" stop-opacity=".32"/><stop offset="1" stop-color="#102c43" stop-opacity=".42"/></linearGradient>
+<linearGradient id="fill"></linearGradient><pattern id="rock" width="17" height="11" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1.1" fill="#18384b" opacity=".27"/><circle cx="11" cy="8" r="1.6" fill="#fff" opacity=".45"/><circle cx="8" cy="3" r=".7" opacity=".23"/></pattern>
+<path id="body" d="M47 13 H192 a11 24 0 0 1 0 48 H47Z"/></defs>
+<use href="#body" fill="url(#fill)"/><use href="#body" fill="url(#rock)"/><use href="#body" fill="url(#shade)"/>
+<ellipse cx="47" cy="37" rx="11" ry="24" id="inlet" fill="#a5bcca" stroke="#fff"/><ellipse cx="47" cy="37" rx="10" ry="23" fill="url(#rock)"/>
+<path d="M5 37H30m-6 -5 6 5-6 5 M210 37h24m-6 -5 6 5-6 5" fill="none" stroke="#00786f" stroke-width="2"/>
+<path d="M47 70v10m0-5h42m62 0h41m0-5v10" stroke="#7890a3" fill="none"/><text id="len" x="120" y="79" text-anchor="middle"></text></svg><small id="desc"></small></div>
+<div class="pair"><span id="inj"></span>→<span id="disp"></span></div><div class="rows" id="rows"></div></aside></main><div id="help"></div>
+<script>
+const d=__DATA__, r=d.result, c=d.core, o=d.operating, k=d.curves;
+const $=id=>document.getElementById(id), txt=(id,v)=>$(id).textContent=v, esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;'), fmt=(x,n=2)=>Number(x).toFixed(n);
+const pv=c.L_cm*c.A_cm2*c.phi, names=[d.injected.name,d.displaced.name], colors=['#006fbe','#bf6019'];
+let idx=r?r.t_min.length-1:0, mode=r?'ΔP':'kᵣ', timer, cursor;
+const values=r?[['Breakthrough',r.BT_time_min==null?'None':fmt(r.BT_time_min),r.BT_time_min==null?'in run':'min'],['Final ΔP',fmt(r.dP_mbar.at(-1)),'mbar'],['Pore volume',fmt(pv),'mL'],['Volume injected',fmt(r.PVI.at(-1)),'PV']]:
+[['Pore volume',fmt(pv),'mL'],['Planned injection',fmt(o.t_total_min*o.q_ml_min/pv),'PV'],['Permeability',c.k_mD,'mD'],['Mobile interval',fmt(1-d.S_inj_r-d.S_disp_r),'fraction']];
+$('stats').innerHTML=values.map(([l,v,u])=>'<div><small>'+l+'</small><strong>'+v+' <span>'+u+'</span></strong></div>').join('');
+txt('process',d.process_type==='drainage'?'Drainage':'Imbibition');txt('len',c.L_cm+' cm');txt('inj',names[0]);txt('disp',names[1]);
+$('rows').innerHTML=[['Diameter',c.D_cm+' cm'],['Porosity',Number(fmt(c.phi*100,3))+' %'],['Flow rate',o.q_ml_min+' mL/min'],['Duration',o.t_total_min+' min'],['Model',d.kr.model+' · '+d.numerical.N_cells+' cells'],['Capillary pressure',d.pc.enabled?d.pc.model:'Off'],['Back pressure',o.P_back_bar+' bar']].map(([l,v])=>'<div class="row">'+l+'<b>'+esc(v)+'</b></div>').join('');
+txt('help',r?'Simulated · Breakthrough occurs when outlet fractional flow of the injected phase exceeds 5%.':'Model preview · Edit the experiment setup or run the simulation to inspect pressure and saturation.');
+if(!r){txt('tools','Move over the curves to inspect values. Select f to see viscous fractional flow.');$('fill').innerHTML='<stop stop-color="#b6cbd6"/>';txt('desc','Geometry schematic · Flow to the right')}
+const frac=k.kr_inj.map((v,i)=>{const a=v/d.injected.viscosity_cP,b=k.kr_disp[i]/d.displaced.viscosity_cP;return a+b?a/(a+b):0});
+for(const item of (r?['ΔP','S','kᵣ','f']:['kᵣ','f'])){
+ const b=document.createElement('button');b.textContent=item;b.title={'ΔP':'Pressure drop',S:'Saturation profile','kᵣ':'Relative permeability',f:'Viscous fractional flow'}[item];
+ b.onclick=()=>{mode=item;cursor=null;draw()};$('modes').appendChild(b)
+}
+function updateCore(){
+ if(!r)return;
+ const s=r.S_inj_profiles[idx], col=v=>'rgb('+[222-215*v,184-79*v,120+62*v].map(Math.round).join(',')+')';
+ $('fill').innerHTML=s.map((v,j)=>'<stop offset="'+j/(s.length-1)+'" stop-color="'+col(v)+'"/>').join('');
+ $('inlet').setAttribute('fill',col(s[0]));txt('desc','Injected saturation   ·   0 (sand) to 1 (blue)');
+ txt('time',fmt(r.t_min[idx])+' min');$('scrub').value=idx
+}
+function draw(){
+ const pressure=mode==='ΔP',sat=mode==='S',kr=mode==='kᵣ';
+ const X=pressure?r.t_min:sat?r.x_cm:k.S_inj, Y=pressure?[r.dP_mbar]:sat?[r.S_inj_profiles[idx]]:kr?[k.kr_inj,k.kr_disp]:[frac],
+ labels=pressure?['Simulated ΔP']:sat?[names[0]]:kr?names:[names[0]], xlabel=pressure?'Time [min]':sat?'Distance from inlet [cm]':'Injected saturation [–]',ylabel=pressure?'ΔP [mbar]':sat?'S [–]':kr?'kᵣ [–]':'f [–]';
+ txt('ttl',pressure?'Pressure drop':sat?'Saturation profile':kr?'Relative permeability':'Viscous fractional flow');
+ for(let b of $('modes').children)b.setAttribute('aria-pressed',String(b.textContent===mode));
+ $('legend').innerHTML=labels.map((n,i)=>'<span><i style="border-color:'+colors[i]+(i?';border-top-style:dashed':'')+'"></i>'+esc(n)+'</span>').join('');
+ const svg=$('plot'), w=svg.clientWidth,h=svg.clientHeight;
+ if(!w)return;
+ const l=66,top=21,W=w-l-22,H=h-71,maxX=sat?c.L_cm:X.at(-1), peak=Math.max(...Y.map(y=>Math.max(...y))),power=10**Math.floor(Math.log10(peak||1)),maxY=pressure?Math.max(.0000001,Math.ceil(peak*5/power)*power/5):Math.max(1,peak);
+ const x=v=>l+v*W/maxX,y=v=>top+H-H*v/maxY;
+ const line=(a,b,c,e,color='#e3eaf0',dash='')=>'<line x1="'+a+'" y1="'+b+'" x2="'+c+'" y2="'+e+'" stroke="'+color+'" stroke-dasharray="'+dash+'"/>',label=(a,b,s,align='middle')=>'<text x="'+a+'" y="'+b+'" text-anchor="'+align+'">'+s+'</text>';
+ let out='';
+ for(let i=0;i<6;i++){
+ const a=x(i*maxX/5),b=y(i*maxY/5);
+ out+=line(l,b,l+W,b)+label(l-9,b+4,+(i*maxY/5).toPrecision(4),'end')+line(a,top,a,top+H)+label(a,top+H+19,+(i*maxX/5).toPrecision(4));
+ }
+ out+=label(l+W/2,h-6,xlabel)+'<text transform="translate(13 '+(top+H/2)+') rotate(-90)" text-anchor="middle">'+ylabel+'</text>';
+ if(pressure&&r.BT_time_min!=null){let a=x(r.BT_time_min);out+=line(a,top,a,top+H,'#996322','4 3')+label(Math.min(l+W-75,a+7),top+16,'BT '+fmt(r.BT_time_min),'start')}
+ Y.forEach((v,j)=>{out+='<path class="curve" d="M'+v.map((q,i)=>x(X[i])+','+y(q)).join(' L')+'" fill="none" stroke="'+colors[j]+'" stroke-width="2.6" stroke-dasharray="'+(j?'7 3':'none')+'"/>'});
+ svg.setAttribute('aria-label',$('ttl').textContent+' by '+xlabel);
+ if(timer)out=out.replaceAll('class="curve"','');svg.innerHTML=out+'<g id="mark"></g>';
+ function point(i){
+ let a=x(X[i]);$('mark').innerHTML=line(a,top,a,top+H,'#849aac','3 3')+Y.map((v,j)=>'<circle cx="'+a+'" cy="'+y(v[i])+'" r="4.5" stroke="white" stroke-width="2" fill="'+colors[j]+'"/>').join('');
+ txt('read',(pressure?'t = '+fmt(X[i])+' min':sat?'x = '+fmt(X[i])+' cm':'S = '+fmt(X[i],3))+'　 '+Y.map((v,j)=>labels[j]+'  '+fmt(v[i],pressure?2:4)+(pressure?' mbar':'')).join('　 '))
+ }
+ const def=pressure?idx:Math.floor(X.length*.4);point(def);
+ const nearest=e=>Math.max(0,Math.min(X.length-1,Math.round(((e.clientX-svg.getBoundingClientRect().left-l)/W*maxX-X[0])/(X.at(-1)-X[0])*(X.length-1))));
+ svg.onpointermove=e=>point(nearest(e));svg.onpointerleave=()=>point(def);svg.onclick=e=>{if(pressure){idx=nearest(e);updateCore();draw()}};
+}
+if(r){
+ $('scrub').max=idx;$('scrub').oninput=e=>{idx=Number(e.target.value);updateCore();draw()};
+ const stop=()=>{clearInterval(timer);timer=null;txt('play','Play')};
+ $('play').onclick=()=>{if(timer)return stop();if(idx===r.t_min.length-1)idx=0;txt('play','Pause');timer=setInterval(()=>{idx++;if(idx>=r.t_min.length-1){idx=r.t_min.length-1;stop()}updateCore();draw()},130)}
+}
+new ResizeObserver(draw).observe($('plot'));updateCore();draw()
+</script></html>
