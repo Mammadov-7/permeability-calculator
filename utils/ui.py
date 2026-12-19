@@ -5,11 +5,68 @@ import streamlit as st
 def inject_shared_css():
     st.markdown("<style>"+Path(__file__).with_name("studio.css").read_text(encoding="utf-8")+"</style>",unsafe_allow_html=True)
 
+groups = {
+    "Experiments": [
+        ("2_TwoPhase", "Two-phase flow", "water_drop", "TwoPhase"),
+        ("1_SinglePhase", "Absolute permeability", "straighten", "SinglePhase"),
+        ("7_Centrifuge", "Centrifuge", "cyclone", "Centrifuge")],
+    "Interpretation": [
+        ("3_Comparison", "Compare optimizers", "compare_arrows", "Comparison"),
+        ("6_History_Matching", "History matching", "timeline", "History_Matching"),
+        ("8_Joint_Fit", "Joint fit", "join_inner", "Joint_Fit")],
+    "Uncertainty": [
+        ("4_Uncertainty", "Monte Carlo", "scatter_plot", "Uncertainty"),
+        ("5_Posterior", "Posterior sampling", "analytics", "Posterior")]}
+
+
+def configure_workspace():
+    """Load the same navigation and theme for both the homepage and direct tool URLs."""
+    st.set_page_config(page_title="CoreFlood Lab", layout="wide",
+                       initial_sidebar_state="expanded",page_icon=":material/layers:")
+    inject_shared_css()
+    page_dir = Path(__file__).resolve().parents[1] / "pages"
+    sections = {
+        group: [
+            st.Page(
+                page_dir / f"{script}.py", title=title, icon=f":material/{icon}:",
+                url_path="Home" if script == "2_TwoPhase" else route,
+                default=script == "2_TwoPhase",
+            )
+            for script, title, icon, route in rows
+        ]
+        for group, rows in groups.items()
+    }
+    # A URL alias keeps the original ResEng TwoPhase link working.
+    def legacy():
+        st.switch_page(sections["Experiments"][0])
+    pages = [p for group in sections.values() for p in group]
+    page = st.navigation(pages+[st.Page(legacy,title="Open workspace",url_path="TwoPhase")],position="hidden")
+    # Retain the two-phase setup across visits. Buttons and uploaders are ephemeral.
+    for key in (st.session_state.to_dict() if page.title!="Two-phase flow" else []):
+        if key in st.session_state.get("_studio_fields",[]) and isinstance(st.session_state[key],(int,float,str,bool)):
+            st.session_state[key]=st.session_state[key]
+    with st.sidebar:
+        st.html("""<div class="brand"><i></i><div>CoreFlood <b>Lab</b><small>SCAL WORKSPACE</small></div></div>""")
+        for group, items in sections.items():
+            st.html(f'<div class="navlabel">{group}</div>')
+            for link in items:
+                st.page_link(link, use_container_width=True)
+        st.html('<div class="footnote">Research build &nbsp; / &nbsp; 01<br>Session storage · Export before reload</div>')
+    st.session_state["_studio_title"] = page.title
+    return page
+
+
 def render_header(title):
+    # On a cold start Streamlit can run a pages/ script before app.py.
+    # Register the workspace here as well, without re-running the active page.
+    if "_studio_title" not in st.session_state and getattr(st.context, "url", None):
+        configure_workspace()
+        if st.session_state.get("_studio_title") == "Open workspace":
+            st.session_state["_studio_title"] = "Two-phase flow"
     title=st.session_state.get("_studio_title",title.split(" — ")[-1])
     group={"History matching":"Interpretation","Joint fit":"Interpretation","Compare optimizers":"Interpretation",
         "Monte Carlo":"Uncertainty","Posterior sampling":"Uncertainty"}.get(title,"Experiments")
-    st.markdown(f'<div class="eyebrow">{group} &nbsp; / &nbsp; CoreFlood Lab</div><div class="heading" role="heading" aria-level="1">{escape(title)}</div>',unsafe_allow_html=True)
+    st.html(f'<div class="eyebrow">{group} &nbsp; / &nbsp; CoreFlood Lab</div><div class="heading" role="heading" aria-level="1">{escape(title)}</div>')
 
 def input_row(label, default, units, key_prefix, fmt="%g",
               default_unit=None, help=None):

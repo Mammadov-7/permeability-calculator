@@ -17,6 +17,7 @@ defensible width than a flat percentage.
 """
 
 import copy
+from html import escape
 import math
 import time
 
@@ -90,41 +91,36 @@ def _default_inputs():
 tp_inputs = st.session_state.get("tp_inputs")
 if tp_inputs is None:
     tp_inputs = _default_inputs()
-    st.markdown(
-        '<div class="warn-box">Using a default case — no Two-Phase '
-        'session found. Open the <b>Two-Phase</b> page in this session '
+    st.html(
+        '<div class="warn-box">Using the default case. Open '
+        '<b>Two-phase flow</b> '
         'to set your own core, phases, kr model and parameters.</div>',
-        unsafe_allow_html=True,
     )
 
 model_cls = get_model_class(tp_inputs["kr"]["model"])
 param_names = list(model_cls.parameter_names)
 base_params = dict(tp_inputs["kr"]["params"])
 
-st.markdown(
-    '<div class="info-box">Each selected parameter is given a range '
-    'rather than a single value. The simulator runs once per sample, '
-    'and the spread of the results shows how much the uncertainty in '
-    'kr costs you in the quantities you would actually predict.</div>',
-    unsafe_allow_html=True,
+st.html(
+    '<div class="info-box">Choose the parameters to vary and set a distribution '
+    'for each. Each sample runs one coreflood to estimate the spread in '
+    'pressure drop, breakthrough time and recovery.</div>',
 )
 
-st.markdown(
+st.html(
     f'<div class="metric-card">'
-    f'<b>Model:</b> <code>{tp_inputs["kr"]["model"]}</code> · '
-    f'<b>Process:</b> <code>{tp_inputs["process_type"]}</code> · '
-    f'<b>Injected:</b> {tp_inputs["injected"]["name"]} · '
-    f'<b>Displaced:</b> {tp_inputs["displaced"]["name"]}<br>'
-    f'<b>Base kr parameters:</b> '
-    + ", ".join(f"<b>{n}</b>=<code>{base_params[n]:.4g}</code>"
-                for n in param_names)
+    f'<b>Model:</b> <code>{escape(tp_inputs["kr"]["model"])}</code> · '
+    f'<b>Process:</b> <code>{escape(tp_inputs["process_type"])}</code> · '
+    f'<b>Injected:</b> {escape(tp_inputs["injected"]["name"])} · '
+    f'<b>Displaced:</b> {escape(tp_inputs["displaced"]["name"])}<br>'
+    f'<b>Base parameters:</b> '
+    + " · ".join(f"{parameter_label(n)} <code>{base_params[n]:.4g}</code>"
+                 for n in param_names)
     + '</div>',
-    unsafe_allow_html=True,
 )
 
 # -- Which parameters are uncertain -----------------------------------------
-st.markdown('<div class="section-label">UNCERTAIN PARAMETERS</div>',
-            unsafe_allow_html=True)
+st.html('<div class="section-label">UNCERTAIN PARAMETERS</div>')
 st.caption("Unchecked parameters are held at their base value in every "
            "sample.")
 
@@ -141,8 +137,7 @@ for i, name in enumerate(param_names):
 free_names = [n for n, m in zip(param_names, vary_mask) if m]
 
 # -- Priors -----------------------------------------------------------------
-st.markdown('<div class="section-label">PRIORS</div>',
-            unsafe_allow_html=True)
+st.html('<div class="section-label">PRIORS</div>')
 
 cmp_runs = st.session_state.get("cmp_runs")
 cmp_mask = st.session_state.get("cmp_mask")
@@ -154,7 +149,7 @@ def _runs_signature(runs):
     # str() so a failed run's NaN SSE still compares equal to itself.
     return tuple((r.get("label"), str(r.get("sse"))) for r in (runs or []))
 
-c_fill, c_note = st.columns([1, 3])
+c_fill, c_note = st.columns([1, 3], vertical_alignment="center")
 with c_fill:
     fill_clicked = st.button(
         "Fill from Comparison run",
@@ -168,9 +163,7 @@ with c_note:
                    "each end. Only runs whose fit is statistically as "
                    "good as the best one count (Δχ² screen).")
     else:
-        st.caption("No Comparison run in this session. Run the "
-                   "Comparison page first to derive priors from it, or "
-                   "set the ranges by hand below.")
+        st.caption("Set ranges below or run Compare optimizers first to use its fitted values.")
 
 if fill_clicked:
     n_free_cmp = sum(1 for m in cmp_mask if m)
@@ -244,43 +237,47 @@ for name in free_names:
                                "lo": base_params[name] * 0.8,
                                "hi": base_params[name] * 1.2})
     st.session_state.setdefault(f"unc_kind_{name}", d["kind"])
-    st.session_state.setdefault(f"unc_lo_{name}", float(d["lo"]))
-    st.session_state.setdefault(f"unc_hi_{name}", float(d["hi"]))
-    st.session_state.setdefault(f"unc_mean_{name}",
-                                float(base_params[name]))
-    st.session_state.setdefault(
-        f"unc_sd_{name}", float(max(abs(base_params[name]) * 0.1, 1e-6)))
+    # Streamlit discards hidden widget keys. Reassign them before rendering
+    # so toggling distributions restores both pairs of values in the browser.
+    for field, initial in (("lo", d["lo"]), ("hi", d["hi"]),
+                           ("mean", base_params[name]),
+                           ("sd", max(abs(base_params[name]) * 0.1, 1e-6))):
+        field_key = f"unc_{field}_{name}"
+        st.session_state[field_key] = st.session_state.get(field_key, float(initial))
 
     lo_b, hi_b = model_cls.parameter_bounds[name]
-    c0, c1, c2, c3 = st.columns([1.2, 1.0, 1.2, 1.2])
+    # Align the controls by their bottom edge even when a label wraps.
+    c0, c1, c2, c3 = st.columns([1.25, 1, 1.15, 1.15],
+                                vertical_alignment="bottom")
     with c0:
-        st.markdown(f'<div class="row-label">{parameter_label(name)} '
-                    f'<span style="color:#6B7785">'
-                    f'(base {base_params[name]:.4g})</span></div>',
-                    unsafe_allow_html=True)
+        st.html(
+            '<div style="display:flex;align-items:center;min-height:40px;'
+            'flex-wrap:wrap;column-gap:6px;color:#234965;font-size:14px">'
+            f'<strong>{parameter_label(name)}</strong>'
+            f'<span style="color:#53697c">(base {base_params[name]:.4g})</span></div>',
+        )
     with c1:
-        kind = st.selectbox("kind", ["uniform", "gaussian"],
-                            key=f"unc_kind_{name}",
-                            label_visibility="collapsed")
+        kind = st.selectbox("Distribution", ["uniform", "gaussian"],
+                            key=f"unc_kind_{name}", format_func=str.capitalize)
     if kind == "uniform":
         with c2:
             lo = st.number_input("Lower limit", key=f"unc_lo_{name}",
-                                 format="%g",
+                                 format="%.8g",
                                  label_visibility="visible")
         with c3:
             hi = st.number_input("Upper limit", key=f"unc_hi_{name}",
-                                 format="%g",
+                                 format="%.8g",
                                  label_visibility="visible")
         priors[name] = {"kind": "uniform",
                         "lo": min(lo, hi), "hi": max(lo, hi)}
     else:
         with c2:
             mean = st.number_input("Mean", key=f"unc_mean_{name}",
-                                   format="%g",
+                                   format="%.8g",
                                    label_visibility="visible")
         with c3:
             sd = st.number_input("Std. deviation", key=f"unc_sd_{name}",
-                                 min_value=0.0, format="%g",
+                                 min_value=0.0, format="%.8g",
                                  label_visibility="visible")
         priors[name] = {"kind": "gaussian",
                         "mean": mean, "sd": max(sd, 1e-9)}
@@ -294,8 +291,7 @@ for name in free_names:
                    f"[{lo_b:g}, {hi_b:g}] — samples are clipped.")
 
 # -- Settings ---------------------------------------------------------------
-st.markdown('<div class="section-label">SETTINGS</div>',
-            unsafe_allow_html=True)
+st.html('<div class="section-label">SETTINGS</div>')
 
 s1, s2, s3 = st.columns(3)
 with s1:
